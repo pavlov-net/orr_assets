@@ -14,7 +14,7 @@ reference fails its checks:
 - expected: each `[[region]]` with an `expect` (linear Rec.709, a number for every channel or
   one per channel) holds it within the replicas' noise, or a small floor where they have
   almost none. The calibration scenes prove the settings below this way.
-Every pixel must be finite, and the replicas must differ. A reference that fails stays in
+Every pixel must be finite, the image must not be black, and the replicas must differ. A reference that fails stays in
 `<name>.ref.partial/` and leaves the `<name>.ref/` before it as it was.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
@@ -242,8 +242,11 @@ def read_rgb(path):
     if image is None:
         fail(f"{path}: {oiio.geterror()}")
     pixels = image.read_image(oiio.FLOAT)
+    error = image.geterror()
     image.close()
-    if pixels is None or pixels.ndim != 3 or pixels.shape[2] < 3:
+    if pixels is None:
+        fail(f"{path}: {error}")
+    if pixels.ndim != 3 or pixels.shape[2] < 3:
         fail(f"{path}: no RGB")
     return pixels[:, :, :3].astype(np.float64)
 
@@ -264,12 +267,20 @@ def check_aovs(path):
 def check_regions(manifest, extent):
     """Fails on a region the checks can't measure, before anything renders."""
     for region in manifest.get("region", []):
-        x0, y0, x1, y1 = region["rect"]
+        what = f"{manifest['scene']['id']} region {region.get('name')}"
+        rect = region.get("rect")
+        if not (isinstance(rect, list) and len(rect) == 4
+                and all(type(v) is int for v in rect)):
+            fail(f"{what}: rect is not 4 integers")
+        x0, y0, x1, y1 = rect
         if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
-            fail(f"{manifest['scene']['id']} region {region['name']}: rect {region['rect']} is "
-                 f"not inside {extent}")
-        if np.size(region.get("expect", 0)) not in (1, 3):
-            fail(f"{manifest['scene']['id']} region {region['name']}: expect is not 1 or 3 values")
+            fail(f"{what}: rect {rect} is not inside {extent}")
+        if "expect" in region:
+            expect = region["expect"]
+            values = expect if isinstance(expect, list) else [expect]
+            if len(values) not in (1, 3) or not all(
+                    type(v) in (int, float) and np.isfinite(v) for v in values):
+                fail(f"{what}: expect is not 1 or 3 finite numbers")
 
 
 def mean_and_noise(images, y0, y1, x0, x1):
@@ -287,9 +298,10 @@ def check(images, regions):
     distinct = all(not np.array_equal(a, b, equal_nan=True)
                    for i, a in enumerate(images) for b in images[i + 1:])
     floor = DARK * float(np.mean([im.mean(axis=(0, 1)) @ LUMINANCE for im in images]))
-    if not finite or not floor > 0.0:
-        return {"passed": False, "finite": finite, "distinct": distinct, "black": finite,
-                "regions": []}
+    black = finite and not floor > 0.0
+    if not finite or black:
+        return {"passed": False, "finite": finite, "distinct": distinct, "black": black,
+                "converged": False, "noise_rms": None, "noise_max": None, "regions": []}
     height, width, _ = images[0].shape
 
     shares = []
@@ -323,6 +335,7 @@ def check(images, regions):
         "passed": distinct and converged and all(r["passed"] for r in results),
         "finite": finite,
         "distinct": distinct,
+        "black": False,
         "converged": converged,
         "noise_rms": noise_rms,
         "noise_max": noise_max,
@@ -394,8 +407,13 @@ def render(manifest_path, husk, provenance):
     if not checks["passed"]:
         print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
         return False
-    shutil.rmtree(done, ignore_errors=True)
+    # The old reference moves aside first, so a file held open in it can't leave half of it.
+    old = done.with_name(done.name + ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    if done.exists():
+        os.replace(done, old)
     os.replace(out, done)
+    shutil.rmtree(old, ignore_errors=True)
     print(f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
           "the worst tile")
     return True

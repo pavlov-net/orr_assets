@@ -1,4 +1,5 @@
-# Karma references, which releases upload, and ones being rendered.
+# Karma references, which releases upload, and ones being rendered or replaced.
 *.ref/
 *.ref.partial/
+*.ref.old/
 __pycache__/
