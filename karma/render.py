@@ -342,6 +342,10 @@ def light_overrides(stage):
             "inputs:karma:light:renderlightgeo": (Sdf.ValueTypeNames.Bool, seen)}
         sphere = UsdLux.SphereLight(prim)
         if sphere and sphere.GetTreatAsPointAttr().Get():
+            if (sphere.GetRadiusAttr().ValueMightBeTimeVarying()
+                    or UsdLux.LightAPI(prim).GetIntensityAttr().ValueMightBeTimeVarying()
+                    or UsdGeom.Xformable(prim).TransformMightBeTimeVarying()):
+                fail(f"{prim.GetPath()}: a point light whose size or intensity varies in time")
             if UsdLux.LightAPI(prim).GetNormalizeAttr().Get():
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
             world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
@@ -433,8 +437,8 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
 
 
 def set_chromaticities(path, colors):
-    """Rewrites the EXR, failing unless it has as many parts as `colors` says, with Rec.2020
-    chromaticities on each part that `colors` says holds a color."""
+    """Rewrites the EXR with Rec.2020 chromaticities on each part that holds a color. `colors`
+    maps each part's name, in order, to whether it does; a file with other parts fails."""
     parts = len(colors)
     images = []
     for part in range(parts):
@@ -442,10 +446,11 @@ def set_chromaticities(path, colors):
         if not image.read(subimage=part, miplevel=0, force=True):
             fail(f"{path} part {part}: {image.geterror()}")
         images.append(image)
-    if images[0].nsubimages != parts:
-        fail(f"{path}: {images[0].nsubimages} parts, not {parts}")
+    names = [image.spec().getattribute("oiio:subimagename") for image in images]
+    if images[0].nsubimages != parts or (parts > 1 and names != list(colors)):
+        fail(f"{path}: parts {names} of {images[0].nsubimages}, not {list(colors)}")
     specs = []
-    for image, color in zip(images, colors):
+    for image, color in zip(images, colors.values()):
         spec = image.spec()
         if color:
             spec.attribute("chromaticities", oiio.TypeDesc("float[8]"), REC2020)
@@ -464,7 +469,8 @@ def set_chromaticities(path, colors):
             fail(f"{tmp}: {output.geterror()}")
         if not output.write_image(image.get_pixels(spec.format)):
             fail(f"{tmp}: {output.geterror()}")
-    output.close()
+    if not output.close():
+        fail(f"{tmp}: {output.geterror()}")
     os.replace(tmp, path)
 
 
@@ -600,9 +606,9 @@ def render(scene, husk, ocio_path, matrix, provenance):
         start = time.monotonic()
         subprocess.run(command, check=True, cwd=out, env=os.environ | {"OCIO": str(ocio_path)})
         seconds.append(time.monotonic() - start)
-        set_chromaticities(out / f"{k}.exr", [True])
+        set_chromaticities(out / f"{k}.exr", {BEAUTY[0]: True})
         if k == 0:
-            set_chromaticities(out / "aovs.exr", [v[3].startswith("color") for v in AOVS])
+            set_chromaticities(out / "aovs.exr", {v[0]: v[3].startswith("color") for v in AOVS})
         print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
 
     sidecar = {
