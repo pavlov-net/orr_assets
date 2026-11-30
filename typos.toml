@@ -13,6 +13,11 @@ greyscale = "grayscale"
 labelled = "labeled"
 labelling = "labeling"
 maths = "math"
+rasterisation = "rasterization"
+rasterise = "rasterize"
+rasterised = "rasterized"
+rasteriser = "rasterizer"
+rasterises = "rasterizes"
 
 [files]
 extend-exclude = ["*.exr"]
