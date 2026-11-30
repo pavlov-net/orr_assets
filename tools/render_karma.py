@@ -13,10 +13,11 @@ or 3 numbers. Optional `gates` belong to orr and the script ignores them. The sc
 camera.
 
 Scenes live under `scenes/`, and each one's reference goes to the same path under
-`build/karma/`, less `.usda` (`build/karma/lights/point/` for `scenes/lights/point.usda`):
-`0.exr`, `1.exr`, ... (one replica per `replicas`, each from its own seed), `aovs.exr` (replica
-0's albedo, normal and depth), `<k>.usda` (the layer husk rendered replica k from) and
-`sidecar.json` (what was rendered, how, by what, and what the checks found). Its `render_key` hashes what the pixels depend on: the
+`build/karma/`, with `.ref` for `.usda` (`build/karma/lights/point.ref/` for
+`scenes/lights/point.usda`): `0.exr`, `1.exr`, ... (one replica per `replicas`, each from its
+own seed), `aovs.exr` (replica 0's albedo, normal and depth), `<k>.usda` (the layer husk
+rendered replica k from) and `sidecar.json` (what was rendered, how, by what, and what the
+checks found). Its `render_key` hashes what the pixels depend on: the
 scene without its test data, every file it reads, the layer husk reads with the settings
 below, husk's flags, Karma's version, and OCIO's matrix into the rendering space. Editing its
 id, tags, regions or gates, or the layer's `doc`, leaves the key as it was. `--stale` lists
@@ -31,7 +32,7 @@ Rendering exits 1 if any reference fails its checks:
   `[r, g, b]`) holds within the replicas' noise, or a small floor where they have almost
   none. The calibration scenes prove the settings below this way.
 Every pixel must be finite, the image must not be black, and the replicas must differ. A
-reference that fails stays in `<name>.partial/` beside it and leaves the reference before it
+reference that fails stays in `<name>.ref.partial/` beside it and leaves the reference before it
 as it was. Deleting `build/` removes every reference.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
@@ -560,12 +561,15 @@ def check(images, regions, matrix):
 
 
 def reference_dir(scene):
-    """`build/karma/` and the scene's path under `scenes/`, less `.usda`."""
+    """`build/karma/` and the scene's path under `scenes/`, with `.ref` for `.usda`. The suffix
+    keeps `a.usda`'s reference from holding `a/b.usda`'s, and `a.ref.partial` from being a
+    scene's."""
+    scenes = (REPO / "scenes").resolve()
     try:
-        relative = scene.relative_to(REPO / "scenes")
+        relative = scene.relative_to(scenes)
     except ValueError:
-        fail(f"{scene}: not under {REPO / 'scenes'}")
-    return REPO / "build" / "karma" / relative.with_suffix("")
+        fail(f"{scene}: not under {scenes}")
+    return REPO / "build" / "karma" / relative.with_suffix(".ref")
 
 
 def prepare(scene, karma_version, matrix):
