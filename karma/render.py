@@ -1,13 +1,19 @@
-"""Renders the Karma CPU references of scenes, for `admit` in an orr checkout to check before a
-release takes them. Run it with Houdini's hython, which brings husk, pxr and OpenImageIO:
+"""Renders and checks the Karma CPU references of scenes. Run it with the hython of Houdini 22
+or later, which brings husk, pxr, OpenImageIO and numpy:
 
     hython karma/render.py scenes/calibration/sun.toml [more manifests ...]
 
 For each manifest it writes `<name>.ref/` beside it: `0.exr`, `1.exr`, ... (one replica per
 `replicas` of the manifest's `karma-cpu` oracle, each from its own seed), `aovs.exr` (replica
-0's albedo, normal and depth) and `sidecar.json` (what was rendered, how, and by what). Then run
-`cargo run -p tests --bin admit -- <manifest>` from an orr checkout. `<k>.usda` is the layer
-husk rendered replica k from.
+0's albedo, normal and depth), `<k>.usda` (the layer husk rendered replica k from) and
+`sidecar.json` (what was rendered, how, by what, and what the checks found). It exits 1 if any
+reference fails its checks:
+- converged: the replicas agree within the noise a reference may have (`NOISE_RMS` across
+  16-pixel tiles, `NOISE_MAX` in any one), so a comparison against it measures the scene and
+  not Karma's noise;
+- expected: each `[[region]]` with an `expect` (linear Rec.709, a number for every channel or
+  one per channel) holds it within the replicas' noise, or a small floor where they have
+  almost none. The calibration scenes prove the settings below this way.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
 - a fixed number of samples in every pixel (`spp`), one indirect ray per bounce, no adaptive
@@ -30,12 +36,14 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 import tomllib
 from pathlib import Path
 
+import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux
@@ -48,6 +56,18 @@ DEPTH = 64.0
 NO_LIMIT = 1e30
 REC709 = (0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290)
 RENDERING_SPACE = "Linear Rec.709 (sRGB)"
+LUMINANCE = np.array([0.2126, 0.7152, 0.0722])
+
+TILE = 16
+# A reference's noise, as a share of the light it measures: across all tiles, and in its worst
+# tile. A scene that fails needs more spp.
+NOISE_RMS = 0.005
+NOISE_MAX = 0.02
+# Where a tile or region is dark, the share is of this share of the image's mean instead.
+DARK = 0.05
+# The share an expect may miss by where the replicas' noise is smaller still.
+EXPECT_FLOOR = 1e-3
+EXPECT_SIGMAS = 4.0
 
 # Attributes on the RenderSettings prim. The karma:object ones are fallbacks every prim takes
 # where it states none, and scenes state none.
@@ -140,8 +160,7 @@ def light_visibility(stage):
     for prim in stage.Traverse():
         if prim.IsA(UsdLux.BoundableLightBase):
             seen[prim.GetPath()] = False
-        elif prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DomeLight_1) \
-                or prim.IsA(UsdLux.DistantLight):
+        elif prim.GetTypeName() in ("DomeLight", "DomeLight_1", "DistantLight"):
             seen[prim.GetPath()] = True
     return seen
 
@@ -205,12 +224,74 @@ def set_chromaticities(path):
     image = oiio.ImageBuf(str(path))
     if not image.read(force=True):
         fail(f"{path}: {image.geterror()}")
+    if image.nsubimages != 1:
+        fail(f"{path}: {image.nsubimages} parts, where a replica has its beauty alone")
     image.specmod().attribute("chromaticities", oiio.TypeDesc("float[8]"), REC709)
     image.specmod().attribute("compression", "zip")
     tmp = path.with_suffix(".tmp.exr")
     if not image.write(str(tmp)):
         fail(f"{tmp}: {image.geterror()}")
     os.replace(tmp, path)
+
+
+def read_rgb(path):
+    image = oiio.ImageBuf(str(path))
+    pixels = image.get_pixels(oiio.FLOAT)
+    if pixels is None or pixels.ndim != 3 or pixels.shape[2] < 3:
+        fail(f"{path}: {image.geterror() or 'no RGB'}")
+    return pixels[:, :, :3].astype(np.float64)
+
+
+def mean_and_noise(images, y0, y1, x0, x1):
+    """The replicas' pooled mean over rows y0..y1 and columns x0..x1, per channel, and its
+    noise: the spread of the replicas' own means over √(replicas)."""
+    means = np.array([im[y0:y1, x0:x1].mean(axis=(0, 1)) for im in images])
+    return means.mean(axis=0), means.std(axis=0, ddof=1) / np.sqrt(len(images))
+
+
+def check(images, regions):
+    """The reference's checks, as the module's doc states them."""
+    finite = all(np.isfinite(im).all() for im in images)
+    distinct = all(not np.array_equal(images[0], im) for im in images[1:])
+    height, width, _ = images[0].shape
+    floor = DARK * float(np.mean([im.mean(axis=(0, 1)) @ LUMINANCE for im in images]))
+
+    shares = []
+    for y in range(0, height, TILE):
+        for x in range(0, width, TILE):
+            mean, noise = mean_and_noise(images, y, y + TILE, x, x + TILE)
+            shares.append(float(noise @ LUMINANCE) / max(float(mean @ LUMINANCE), floor))
+    shares = np.array(shares)
+    noise_rms, noise_max = float(np.sqrt(np.mean(shares**2))), float(shares.max())
+
+    results = []
+    for region in regions:
+        if "expect" not in region:
+            continue
+        x0, y0, x1, y1 = region["rect"]
+        expect = np.broadcast_to(np.asarray(region["expect"], dtype=np.float64), (3,))
+        mean, noise = mean_and_noise(images, y0, y1, x0, x1)
+        allowed = np.maximum(EXPECT_SIGMAS * noise,
+                             EXPECT_FLOOR * max(float(expect @ LUMINANCE), floor))
+        results.append({
+            "name": region["name"],
+            "mean": mean.tolist(),
+            "expect": expect.tolist(),
+            "noise": noise.tolist(),
+            "allowed": allowed.tolist(),
+            "passed": bool((np.abs(mean - expect) <= allowed).all()),
+        })
+
+    converged = noise_rms <= NOISE_RMS and noise_max <= NOISE_MAX
+    return {
+        "passed": finite and distinct and converged and all(r["passed"] for r in results),
+        "finite": finite,
+        "distinct": distinct,
+        "converged": converged,
+        "noise_rms": noise_rms,
+        "noise_max": noise_max,
+        "regions": results,
+    }
 
 
 def render(manifest_path, husk, provenance):
@@ -222,16 +303,17 @@ def render(manifest_path, husk, provenance):
     oracle = karma_oracle(manifest)
     spp, replicas = oracle["spp"], oracle["replicas"]
     if replicas < 2:
-        fail(f"{scene_id}: {replicas} replicas; admission compares at least 2")
+        fail(f"{scene_id}: {replicas} replicas; the convergence check compares at least 2")
 
     stage = Usd.Stage.Open(str(scene))
     camera = scene_camera(stage, extent)
     seen = light_visibility(stage)
 
-    out = manifest_path.parent / f"{manifest_path.stem}.ref"
-    out.mkdir(exist_ok=True)
-    for old in out.iterdir():
-        old.unlink()
+    # Rendered beside the reference it replaces, which stays until this one is whole.
+    done = manifest_path.parent / f"{manifest_path.stem}.ref"
+    out = done.with_name(done.name + ".partial")
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
 
     seeds = list(range(replicas))
     seconds = []
@@ -247,8 +329,7 @@ def render(manifest_path, husk, provenance):
         start = time.monotonic()
         subprocess.run(command, check=True, cwd=out)
         seconds.append(time.monotonic() - start)
-        for name in outputs:
-            set_chromaticities(out / name)
+        set_chromaticities(out / f"{k}.exr")
         print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
 
     sidecar = {
@@ -268,7 +349,18 @@ def render(manifest_path, husk, provenance):
         "lights_seen_by_camera": {str(p): v for p, v in seen.items()},
         "chromaticities": REC709,
     } | provenance
+    images = [read_rgb(out / f) for f in sidecar["replicas"]]
+    sidecar["checks"] = check(images, manifest.get("region", []))
     (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    shutil.rmtree(done, ignore_errors=True)
+    os.replace(out, done)
+    checks = sidecar["checks"]
+    print(f"{scene_id}: {'passed' if checks['passed'] else 'FAILED'}, noise {checks['noise_rms']:.2%}"
+          f" rms, {checks['noise_max']:.2%} worst tile")
+    for r in checks["regions"]:
+        if not r["passed"]:
+            print(f"  {r['name']}: mean {r['mean']}, expect {r['expect']}, allowed {r['allowed']}")
+    return checks["passed"]
 
 
 def main():
@@ -286,8 +378,8 @@ def main():
         # Whether the script differs from that commit, which then doesn't name what made this.
         "script_dirty": bool(git("status", "--porcelain", "--", "karma")),
     }
-    for manifest in args.manifests:
-        render(manifest, husk, provenance)
+    passed = [render(manifest, husk, provenance) for manifest in args.manifests]
+    sys.exit(0 if all(passed) else 1)
 
 
 if __name__ == "__main__":

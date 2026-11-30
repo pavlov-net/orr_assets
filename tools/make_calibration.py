@@ -5,7 +5,7 @@ drift from the scene they describe. Its output is committed; run it again after 
     python tools/make_calibration.py
 
 Each scene proves one part of the Karma script before any reference it renders is kept, and
-`admit` checks it like any other scene through its regions' `expect`:
+karma/render.py checks it through its regions' `expect`:
 
 - sun: a Lambert plane facing a DistantLight with `normalize = 0`, whose edge crosses a pixel
   column a quarter of the way in. It proves the distant light's units (`L π sin²θmax` lux) and
@@ -56,11 +56,6 @@ def vec(v):
 
 def color(v):
     return [float(f"{x:.7g}") for x in v]
-
-
-def pixel_center(u, v):
-    """The image-plane point of pixel (u, v) at unit depth: x right, y up."""
-    return 2.0 * (u + 0.5) / EXTENT - 1.0, 1.0 - 2.0 * (v + 0.5) / EXTENT
 
 
 def camera(translate, rotate):
@@ -326,7 +321,7 @@ def exr(width, height, pixel):
 
 
 def pixel_direction(cu, cv):
-    """The unit direction through image point (cu, v) in pixels, top-left origin, of a camera at
+    """The unit direction through image point (cu, cv) in pixels, top-left origin, of a camera at
     the origin looking along -Z with +Y up."""
     x, y = 2.0 * cu / EXTENT - 1.0, 1.0 - 2.0 * cv / EXTENT
     n = math.sqrt(x * x + y * y + 1.0)
@@ -393,14 +388,14 @@ def dome():
         # -π (column 7). The region must sit inside one block, clear of its edges, since the
         # texture filter blends across them.
         margin = math.radians(2.5)
-        step = 2 * math.pi / DOME_COLS
+        col_step, row_step = 2 * math.pi / DOME_COLS, math.pi / DOME_ROWS
         blocks = set()
         for x, y, z in region_corners(rect_px):
             lon = math.atan2(x, z)
             lat = math.asin(y)
-            s = (math.pi - lon) % (2 * math.pi) / step
-            t = (math.pi / 2 - lat) / step
-            for w in (s, t):
+            s = (math.pi - lon) % (2 * math.pi) / col_step
+            t = (math.pi / 2 - lat) / row_step
+            for w, step in ((s, col_step), (t, row_step)):
                 assert min(w - math.floor(w), math.ceil(w) - w) * step > margin, rect_px
             blocks.add((math.floor(t), math.floor(s) % DOME_COLS))
         assert len(blocks) == 1, (rect_px, blocks)
