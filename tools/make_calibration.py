@@ -25,7 +25,6 @@ multiply colors in linear Rec.2020. Pixel rects are [x0, y0, x1, y1], top-left o
 half-open.
 """
 
-import hashlib
 import math
 import re
 import struct
@@ -381,8 +380,7 @@ def dome():
     # looking along +Z and π/2 along +X. Blocks are 45 degrees square.
     bw, bh = DOME_W // DOME_COLS, DOME_H // DOME_ROWS
     texture = exr(DOME_W, DOME_H, lambda x, y: dome_block(y // bh, x // bw))
-    # Named by its hash, as scenes name what they reference, so the scene's bytes pin it.
-    texture_name = hashlib.sha256(texture).hexdigest() + ".exr"
+    texture_name = "dome_blocks.exr"
     for old in OUT.glob("*.exr"):
         old.unlink()
     (OUT / texture_name).write_bytes(texture)

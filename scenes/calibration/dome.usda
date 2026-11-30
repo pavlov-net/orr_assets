@@ -63,7 +63,7 @@ def Xform "World" (
     }
     def DomeLight "Sky"
     {
-        asset inputs:texture:file = @252200f23d9740a25fa870f0db7761d17852613e70b5d3a5cbfb9caa28ba88c3.exr@
+        asset inputs:texture:file = @dome_blocks.exr@
         token inputs:texture:format = "latlong"
         float inputs:intensity = 2.0
     }
