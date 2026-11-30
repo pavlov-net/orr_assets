@@ -10,7 +10,7 @@ A scene's test data is in its layer header, under `customLayerData`'s `orr` dict
 it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
 [x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
 or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
-camera.
+camera. The script renders nothing until every scene passes tools/lint_scenes.py's checks.
 
 Scenes live under `scenes/`, and each one's reference goes to the same path under
 `build/karma/`, with `.ref` for `.usda` (`build/karma/lights/point.ref/` for
@@ -66,13 +66,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import re
 import time
 from pathlib import Path
 
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
+from lint_scenes import AUTHORED_SPACE, SceneError, lint
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdUtils
 
 REPO = Path(__file__).resolve().parent.parent
@@ -84,13 +84,15 @@ NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
 # orr's working space, and so Karma's rendering space, by OCIO's aliases.
 RENDERING_SPACE = "lin_rec2020_scene"
-# The space USD takes a color without a color space to be in.
-AUTHORED_SPACE = "lin_rec709_scene"
 LUMINANCE = np.array([0.2627, 0.6780, 0.0593])
 # Linear Rec.709 to linear Rec.2020 (ITU-R BT.2087).
-BT2087 = np.array([[0.6274039, 0.3292830, 0.0433131],
-                   [0.0690973, 0.9195404, 0.0113623],
-                   [0.0163914, 0.0880133, 0.8955953]])
+BT2087 = np.array(
+    [
+        [0.6274039, 0.3292830, 0.0433131],
+        [0.0690973, 0.9195404, 0.0113623],
+        [0.0163914, 0.0880133, 0.8955953],
+    ]
+)
 
 TILE = 16
 # A reference's noise, as a share of the light it measures: across all tiles, and in its worst
@@ -102,8 +104,14 @@ DARK = 0.05
 # The share an expect may miss by where the replicas' noise is smaller still.
 EXPECT_FLOOR = 1e-3
 EXPECT_SIGMAS = 4.0
-CRITERIA = {"tile": TILE, "noise_rms": NOISE_RMS, "noise_max": NOISE_MAX, "dark": DARK,
-            "expect_floor": EXPECT_FLOOR, "expect_sigmas": EXPECT_SIGMAS}
+CRITERIA = {
+    "tile": TILE,
+    "noise_rms": NOISE_RMS,
+    "noise_max": NOISE_MAX,
+    "dark": DARK,
+    "expect_floor": EXPECT_FLOOR,
+    "expect_sigmas": EXPECT_SIGMAS,
+}
 
 # Attributes on the RenderSettings prim. The karma:object ones are fallbacks every prim takes
 # where it states none, and scenes state none.
@@ -131,8 +139,16 @@ SETTINGS = {
 # settings LOP gives its albedo, normal and camera-space depth.
 BEAUTY = ("C", "C.*[LO]", "lpe", "color4f", "color4f")
 # husk's flags but the seed, the layer and its log.
-HUSK_FLAGS = ["--renderer", RENDERER, "--settings", "/Render/Settings", "--headlight", "none",
-              "--ocio", "0"]
+HUSK_FLAGS = [
+    "--renderer",
+    RENDERER,
+    "--settings",
+    "/Render/Settings",
+    "--headlight",
+    "none",
+    "--ocio",
+    "0",
+]
 AOVS = [
     ("albedo", "CDA", "lpe", "color3f", "color3f"),
     ("N", "ray:hitN", "raw", "normal3f", "float3"),
@@ -149,8 +165,9 @@ def sha256(path):
 
 
 def git(*args):
-    return subprocess.run(["git", "-C", str(REPO), *args], check=True, capture_output=True,
-                          text=True).stdout.strip()
+    return subprocess.run(
+        ["git", "-C", str(REPO), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def husk_path():
@@ -185,81 +202,21 @@ def rendering_config(directory):
     path = Path(directory) / "rendering.ocio"
     path.write_text(config.serialize())
     written = ocio.Config.CreateFromFile(str(path))
-    if (written.getColorSpace(ocio.ROLE_SCENE_LINEAR).getName()
-            != written.getColorSpace(RENDERING_SPACE).getName()):
+    if (
+        written.getColorSpace(ocio.ROLE_SCENE_LINEAR).getName()
+        != written.getColorSpace(RENDERING_SPACE).getName()
+    ):
         fail(f"{path}: scene_linear is not {RENDERING_SPACE}")
     to_rendering = config.getProcessor(AUTHORED_SPACE, RENDERING_SPACE).getDefaultCPUProcessor()
-    matrix = np.array([to_rendering.applyRGB([float(i == c) for i in range(3)])
-                       for c in range(3)]).T
+    matrix = np.array(
+        [to_rendering.applyRGB([float(i == c) for i in range(3)]) for c in range(3)]
+    ).T
     if np.abs(matrix - BT2087).max() > 1e-5:
-        fail(f"OCIO's {AUTHORED_SPACE} to {RENDERING_SPACE} is {matrix.tolist()}, not BT.2087's, "
-             "which scenes' expects take")
+        fail(
+            f"OCIO's {AUTHORED_SPACE} to {RENDERING_SPACE} is {matrix.tolist()}, not BT.2087's, "
+            "which scenes' expects take"
+        )
     return path, config.getName(), matrix
-
-
-def ints(value, n):
-    """`value` as a list of `n` ints, or None."""
-    try:
-        values = list(value)
-    except TypeError:
-        return None
-    if len(values) != n or not all(type(v) is int for v in values):
-        return None
-    return values
-
-
-def read_header(path):
-    """The scene's test data, checked so that nothing fails on it after rendering starts."""
-    layer = Sdf.Layer.FindOrOpen(str(path))
-    if layer is None:
-        fail(f"{path}: not a USD layer")
-    header = layer.customLayerData.get("orr")
-    if not isinstance(header, dict):
-        fail(f"{path}: no customLayerData orr dictionary")
-    scene_id = header.get("id")
-    if not isinstance(scene_id, str) or not scene_id:
-        fail(f"{path}: no id")
-    extent = ints(header.get("extent"), 2)
-    if extent is None or min(extent) < 1:
-        fail(f"{scene_id}: extent is not 2 positive integers")
-    karma = header.get("karma")
-    if ("furnace" in header) == (karma is not None):
-        fail(f"{scene_id}: needs one of karma and furnace")
-    furnace = header.get("furnace", 1.0)
-    if type(furnace) not in (int, float) or not np.isfinite(furnace):
-        fail(f"{scene_id}: furnace is not a number")
-    if karma is not None:
-        if not isinstance(karma, dict):
-            fail(f"{scene_id}: karma is not a dictionary")
-        spp, replicas = karma.get("spp"), karma.get("replicas")
-        if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
-            fail(f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the convergence check "
-                 "compares at least 2")
-    regions = []
-    if not isinstance(header.get("regions", {}), dict):
-        fail(f"{scene_id}: regions is not a dictionary")
-    for name, region in sorted(header.get("regions", {}).items()):
-        what = f"{scene_id} region {name}"
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            fail(f"{what}: the name is not an identifier")
-        if not isinstance(region, dict):
-            fail(f"{what}: not a dictionary")
-        rect = ints(region.get("rect"), 4)
-        if rect is None:
-            fail(f"{what}: rect is not 4 integers")
-        x0, y0, x1, y1 = rect
-        if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
-            fail(f"{what}: rect {rect} is not inside {extent}")
-        try:
-            values = list(region["expect"])
-        except (KeyError, TypeError):
-            values = []
-        if len(values) not in (1, 3) or not all(
-                type(v) in (int, float) and np.isfinite(v) for v in values):
-            fail(f"{what}: expect is not 1 or 3 finite numbers")
-        expect = [float(v) for v in values]
-        regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "karma": karma, "regions": regions}
 
 
 def seeds(replicas):
@@ -282,14 +239,24 @@ def render_key(path, header, camera, lights, karma_version, matrix):
     key = hashlib.sha256(copy.ExportToString().encode())
     # Replica 0's layer holds the settings, the render vars and the light overrides. Its path
     # to the scene, hashed above, says only where the reference is written.
-    settings = settings_layer(reference_dir(path) / "0.usda", path, camera, header["extent"],
-                              header["karma"]["spp"], outputs(0), lights)
+    settings = settings_layer(
+        reference_dir(path) / "0.usda",
+        path,
+        camera,
+        header["extent"],
+        header["karma"]["spp"],
+        outputs(0),
+        lights,
+    )
     settings.subLayerPaths.clear()
     key.update(settings.ExportToString().encode())
-    inputs = {"seeds": seeds(header["karma"]["replicas"]), "husk": HUSK_FLAGS,
-              "rendering_space": RENDERING_SPACE,
-              "to_rendering_space": np.round(matrix, 6).tolist(),
-              "karma_version": karma_version}
+    inputs = {
+        "seeds": seeds(header["karma"]["replicas"]),
+        "husk": HUSK_FLAGS,
+        "rendering_space": RENDERING_SPACE,
+        "to_rendering_space": np.round(matrix, 6).tolist(),
+        "karma_version": karma_version,
+    }
     key.update(json.dumps(inputs, sort_keys=True).encode())
     layers, assets, unresolved = UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(path)))
     if unresolved:
@@ -306,21 +273,6 @@ def render_key(path, header, camera, lights, karma_version, matrix):
             name = str(file)
         key.update(f"\n{name} {sha256(file)}".encode())
     return key.hexdigest()
-
-
-def scene_camera(stage, extent):
-    cameras = [p for p in stage.Traverse() if p.IsA(UsdGeom.Camera)]
-    if len(cameras) != 1:
-        fail(f"{stage.GetRootLayer().identifier}: {len(cameras)} cameras, not 1")
-    camera = UsdGeom.Camera(cameras[0])
-    aperture = (camera.GetHorizontalApertureAttr().Get()
-                / camera.GetVerticalApertureAttr().Get())
-    if abs(aperture / (extent[0] / extent[1]) - 1.0) > 1e-4:
-        fail(f"{camera.GetPath()}: aperture aspect {aperture} is not the extent's")
-    for name in camera.GetSchemaAttributeNames():
-        if name.startswith("exposure") and camera.GetPrim().GetAttribute(name).HasAuthoredValue():
-            fail(f"{camera.GetPath()}: {name} is authored; references are scene-referred")
-    return camera.GetPath()
 
 
 def light_overrides(stage):
@@ -343,52 +295,48 @@ def light_overrides(stage):
         if prim.IsInstanceProxy():
             fail(f"{prim.GetPath()}: a light in an instance, which the script can't override")
         attrs = overrides[prim.GetPath()] = {
-            "inputs:karma:light:renderlightgeo": (Sdf.ValueTypeNames.Bool, seen)}
+            "inputs:karma:light:renderlightgeo": (Sdf.ValueTypeNames.Bool, seen)
+        }
         sphere = UsdLux.SphereLight(prim)
         if sphere and sphere.GetTreatAsPointAttr().Get():
             light = UsdLux.LightAPI(prim)
-            values = [sphere.GetRadiusAttr(), sphere.GetTreatAsPointAttr(),
-                      light.GetIntensityAttr(), light.GetNormalizeAttr()]
+            values = [
+                sphere.GetRadiusAttr(),
+                sphere.GetTreatAsPointAttr(),
+                light.GetIntensityAttr(),
+                light.GetNormalizeAttr(),
+            ]
             ancestors, up = [], prim
             while not up.IsPseudoRoot():
                 ancestors.append(up)
                 up = up.GetParent()
-            if (any(v.GetNumTimeSamples() for v in values)
-                    or any(UsdGeom.Xformable(a).TransformMightBeTimeVarying()
-                           for a in ancestors if a.IsA(UsdGeom.Xformable))):
-                fail(f"{prim.GetPath()}: a point light whose values or transform vary in time, "
-                     "which the script reads at one time")
+            if any(v.GetNumTimeSamples() for v in values) or any(
+                UsdGeom.Xformable(a).TransformMightBeTimeVarying()
+                for a in ancestors
+                if a.IsA(UsdGeom.Xformable)
+            ):
+                fail(
+                    f"{prim.GetPath()}: a point light whose values or transform vary in time, "
+                    "which the script reads at one time"
+                )
             if light.GetNormalizeAttr().Get():
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
             world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-            scales = [world.TransformDir(axis).GetLength()
-                      for axis in (Gf.Vec3d(1, 0, 0), Gf.Vec3d(0, 1, 0), Gf.Vec3d(0, 0, 1))]
+            scales = [
+                world.TransformDir(axis).GetLength()
+                for axis in (Gf.Vec3d(1, 0, 0), Gf.Vec3d(0, 1, 0), Gf.Vec3d(0, 0, 1))
+            ]
             if max(scales) - min(scales) > 1e-6 * max(scales):
                 fail(f"{prim.GetPath()}: a point light under a non-uniform scale")
             radius = sphere.GetRadiusAttr().Get() * scales[0]
             if not radius > 0.0:
                 fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
             intensity = light.GetIntensityAttr().Get()
-            attrs["inputs:intensity"] = (Sdf.ValueTypeNames.Float,
-                                         float(intensity * math.pi * radius**2))
+            attrs["inputs:intensity"] = (
+                Sdf.ValueTypeNames.Float,
+                float(intensity * math.pi * radius**2),
+            )
     return overrides
-
-
-def check_colors(stage):
-    """Fails on a color with no color space. Karma takes such a color as in its rendering space,
-    where USD and orr take it as linear Rec.709, so a scene states its colors' space, as one
-    ColorSpaceAPI on its root prim can for all of them."""
-    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-        for attr in prim.GetAttributes():
-            if attr.GetName() == "inputs:enableColorTemperature" and attr.Get():
-                fail(f"{attr.GetPath()}: a color temperature, which orr multiplies in linear "
-                     "Rec.709")
-            # A connected input takes its source's color, converted where Karma reads it.
-            if (attr.GetTypeName().role == "Color" and attr.HasAuthoredValue()
-                    and not attr.HasAuthoredConnections()
-                    and not Usd.ColorSpaceAPI.ComputeColorSpaceName(attr, None)):
-                fail(f"{attr.GetPath()}: a color with no color space; apply ColorSpaceAPI with "
-                     f"colorSpace:name = \"{AUTHORED_SPACE}\" to the scene's root prim")
 
 
 def targets(prim, name, paths):
@@ -429,8 +377,9 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
     targets(settings, "camera", [camera])
     Sdf.AttributeSpec(settings, "resolution", Sdf.ValueTypeNames.Int2).default = Gf.Vec2i(*extent)
     Sdf.AttributeSpec(settings, "pixelAspectRatio", Sdf.ValueTypeNames.Float).default = 1.0
-    Sdf.AttributeSpec(settings, "karma:global:pathtracedsamples",
-                      Sdf.ValueTypeNames.Int).default = spp
+    Sdf.AttributeSpec(
+        settings, "karma:global:pathtracedsamples", Sdf.ValueTypeNames.Int
+    ).default = spp
     for name, (ty, value) in SETTINGS.items():
         Sdf.AttributeSpec(settings, name, ty).default = value
     products = []
@@ -513,13 +462,24 @@ def mean_and_noise(images, y0, y1, x0, x1):
 def check(images, regions, matrix):
     """The reference's checks, as the module's doc states them."""
     finite = all(np.isfinite(im).all() for im in images)
-    distinct = all(not np.array_equal(a, b, equal_nan=True)
-                   for i, a in enumerate(images) for b in images[i + 1:])
+    distinct = all(
+        not np.array_equal(a, b, equal_nan=True)
+        for i, a in enumerate(images)
+        for b in images[i + 1 :]
+    )
     floor = DARK * float(np.mean([im.mean(axis=(0, 1)) @ LUMINANCE for im in images]))
     black = finite and not floor > 0.0
     if not finite or black:
-        return {"passed": False, "finite": finite, "distinct": distinct, "black": black,
-                "converged": False, "noise_rms": None, "noise_max": None, "regions": []}
+        return {
+            "passed": False,
+            "finite": finite,
+            "distinct": distinct,
+            "black": black,
+            "converged": False,
+            "noise_rms": None,
+            "noise_max": None,
+            "regions": [],
+        }
     height, width, _ = images[0].shape
 
     shares = []
@@ -536,16 +496,19 @@ def check(images, regions, matrix):
         # Expects are linear Rec.709, the image linear Rec.2020.
         expect = matrix @ np.broadcast_to(np.asarray(region["expect"], dtype=np.float64), (3,))
         mean, noise = mean_and_noise(images, y0, y1, x0, x1)
-        allowed = np.maximum(EXPECT_SIGMAS * noise,
-                             EXPECT_FLOOR * max(float(expect @ LUMINANCE), floor))
-        results.append({
-            "name": region["name"],
-            "mean": mean.tolist(),
-            "expect_rec2020": expect.tolist(),
-            "noise": noise.tolist(),
-            "allowed": allowed.tolist(),
-            "passed": bool((np.abs(mean - expect) <= allowed).all()),
-        })
+        allowed = np.maximum(
+            EXPECT_SIGMAS * noise, EXPECT_FLOOR * max(float(expect @ LUMINANCE), floor)
+        )
+        results.append(
+            {
+                "name": region["name"],
+                "mean": mean.tolist(),
+                "expect_rec2020": expect.tolist(),
+                "noise": noise.tolist(),
+                "allowed": allowed.tolist(),
+                "passed": bool((np.abs(mean - expect) <= allowed).all()),
+            }
+        )
 
     converged = noise_rms <= NOISE_RMS and noise_max <= NOISE_MAX
     return {
@@ -573,16 +536,14 @@ def reference_dir(scene):
 
 
 def prepare(scene, karma_version, matrix):
-    """The scene's header, camera, light overrides and render key."""
-    header = read_header(scene)
+    """The scene's header, camera, light overrides and render key, once tools/lint_scenes.py's
+    checks pass."""
+    stage, camera, header = lint(scene)
     if header["karma"] is None:
         return header, None, None, None
-    stage = Usd.Stage.Open(str(scene))
-    camera = scene_camera(stage, header["extent"])
-    check_colors(stage)
+    camera = camera.GetPath()
     lights = light_overrides(stage)
-    return header, camera, lights, render_key(scene, header, camera, lights, karma_version,
-                                              matrix)
+    return header, camera, lights, render_key(scene, header, camera, lights, karma_version, matrix)
 
 
 def stale(scene, karma_version, matrix):
@@ -600,12 +561,16 @@ def stale(scene, karma_version, matrix):
         present = all((reference_dir(scene) / f).is_file() for f in files)
     except (KeyError, TypeError):
         return True
-    return (not present or sidecar.get("render_key") != key
-            or sidecar.get("regions") != header["regions"] or sidecar.get("criteria") != CRITERIA)
+    return (
+        not present
+        or sidecar.get("render_key") != key
+        or sidecar.get("regions") != header["regions"]
+        or sidecar.get("criteria") != CRITERIA
+    )
 
 
-def render(scene, husk, ocio_path, matrix, provenance):
-    header, camera, lights, key = prepare(scene, provenance["karma_version"], matrix)
+def render(scene, prepared, husk, ocio_path, matrix, provenance):
+    header, camera, lights, key = prepared
     scene_id, extent = header["id"], header["extent"]
     if key is None:
         print(f"{scene_id}: a furnace scene, which has no Karma reference")
@@ -622,8 +587,16 @@ def render(scene, husk, ocio_path, matrix, provenance):
     for k, seed in enumerate(seeds(replicas)):
         layer = out / f"{k}.usda"
         settings_layer(layer, scene, camera, extent, spp, outputs(k), lights).Export(str(layer))
-        command = [str(husk), *HUSK_FLAGS, "--lock-random", str(seed), "--no-mplay",
-                   "--verbose", "1", str(layer)]
+        command = [
+            str(husk),
+            *HUSK_FLAGS,
+            "--lock-random",
+            str(seed),
+            "--no-mplay",
+            "--verbose",
+            "1",
+            str(layer),
+        ]
         start = time.monotonic()
         subprocess.run(command, check=True, cwd=out, env=os.environ | {"OCIO": str(ocio_path)})
         seconds.append(time.monotonic() - start)
@@ -647,8 +620,10 @@ def render(scene, husk, ocio_path, matrix, provenance):
         "aovs": {"file": "aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
         "settings": {name: value for name, (_, value) in SETTINGS.items()}
         | {"karma:global:pathtracedsamples": spp},
-        "light_overrides": {str(p): {name: value for name, (_, value) in attrs.items()}
-                            for p, attrs in lights.items()},
+        "light_overrides": {
+            str(p): {name: value for name, (_, value) in attrs.items()}
+            for p, attrs in lights.items()
+        },
         "chromaticities": REC2020,
     } | provenance
     images = [read_rgb(out / f) for f in sidecar["replicas"]]
@@ -664,21 +639,26 @@ def render(scene, husk, ocio_path, matrix, provenance):
         os.replace(done, old)
     os.replace(out, done)
     shutil.rmtree(old, ignore_errors=True)
-    print(f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
-          "the worst tile")
+    print(
+        f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
+        "the worst tile"
+    )
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--stale", action="store_true",
-                        help="list the scenes whose reference needs rendering, and render none")
+    parser.add_argument(
+        "--stale",
+        action="store_true",
+        help="list the scenes whose reference needs rendering, and render none",
+    )
     parser.add_argument("scenes", nargs="+", type=Path)
     args = parser.parse_args()
     scenes = [scene.resolve() for scene in args.scenes]
     husk = husk_path()
     # husk exits with status 1 after printing its version.
-    result = subprocess.run([str(husk), "--version"], capture_output=True, text=True)
+    result = subprocess.run([str(husk), "--version"], capture_output=True, text=True, check=False)
     version = result.stdout.strip()
     if " version " not in version:
         fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
@@ -695,13 +675,26 @@ def main():
         "rendering_space": RENDERING_SPACE,
         "script_commit": git("rev-parse", "HEAD"),
         # Whether the script differs from that commit, which then doesn't name what made this.
-        "script_dirty": bool(git("status", "--porcelain", "--", str(Path(__file__).resolve()))),
+        "script_dirty": bool(
+            git(
+                "status",
+                "--porcelain",
+                "--",
+                str(Path(__file__).resolve()),
+                str(Path(__file__).resolve().with_name("lint_scenes.py")),
+            )
+        ),
     }
-    for scene in scenes:  # so that a bad scene fails before anything renders
-        prepare(scene, version, matrix)
-    passed = [render(scene, husk, ocio_path, matrix, provenance) for scene in scenes]
+    # Every scene first, so that a bad one fails before anything renders.
+    prepared = [prepare(scene, version, matrix) for scene in scenes]
+    passed = [
+        render(scene, p, husk, ocio_path, matrix, provenance) for scene, p in zip(scenes, prepared)
+    ]
     sys.exit(0 if all(passed) else 1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SceneError as e:
+        fail(str(e))
