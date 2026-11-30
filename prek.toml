@@ -1,0 +1,11 @@
+[[repos]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "v0.17.6"
+hooks = [{ id = "ruff-check" }, { id = "ruff-format" }]
+
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
+    { id = "lint-scenes", name = "lint scenes", entry = "python tools/lint_scenes.py", language = "python", language_version = "3.12", additional_dependencies = ["usd-core==26.11", "numpy==2.5.3"], files = '\.usda$|^tools/lint_scenes\.py$', pass_filenames = false },
+]

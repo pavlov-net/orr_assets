@@ -160,11 +160,17 @@ def check_bindings(stage):
             )
 
 
+# Triangles in a run of a mesh's faces, which are mostly near each other, share a bounding box.
+CLUSTER = 32
+
+
 def triangles(stage):
-    """Every drawn mesh's triangles in world space, as vertex 0, edge 1 and edge 2 arrays with
-    each mesh's [start, end) in them and its bounds, and the meshes' paths."""
+    """Every drawn mesh's triangles in world space: vertex 0, edge 1 and edge 2 arrays, the mesh
+    each comes from, its clusters as [start, end) with bounds, each mesh's bounds and range of
+    clusters; and the meshes' paths."""
     cache = UsdGeom.XformCache()
-    v0, e1, e2, spans, lo, hi, paths = [], [], [], [], [], [], []
+    v0, e1, e2, owner, spans, lo, hi, paths = [], [], [], [], [], [], [], []
+    mesh_lo, mesh_hi, mesh_clusters = [], [], []
     start_tri = 0
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         if prim.IsA(UsdGeom.PointInstancer):
@@ -200,9 +206,10 @@ def triangles(stage):
             or sum(counts) != len(indices)
             or indices.min() < 0
             or indices.max() >= len(points)
+            or not np.isfinite(points).all()
         ):
             raise SceneError(
-                f"{prim.GetPath()}: faceVertexCounts, faceVertexIndices and points don't make faces"
+                f"{prim.GetPath()}: faceVertexCounts, faceVertexIndices and points don't make finite faces"
             )
         world = np.array(cache.GetLocalToWorldTransform(prim), dtype=np.float64)
         points = points @ world[:3, :3] + world[3, :3]
@@ -220,10 +227,15 @@ def triangles(stage):
         v0.append(tri[:, 0])
         e1.append(tri[:, 1] - tri[:, 0])
         e2.append(tri[:, 2] - tri[:, 0])
-        spans.append((start_tri, start_tri + len(tri)))
+        owner.append(np.full(len(tri), len(paths)))
+        mesh_lo.append(tri.reshape(-1, 3).min(axis=0))
+        mesh_hi.append(tri.reshape(-1, 3).max(axis=0))
+        mesh_clusters.append((len(spans), len(spans) + -(-len(tri) // CLUSTER)))
+        for k in range(0, len(tri), CLUSTER):
+            spans.append((start_tri + k, start_tri + min(k + CLUSTER, len(tri))))
+            lo.append(tri[k : k + CLUSTER].reshape(-1, 3).min(axis=0))
+            hi.append(tri[k : k + CLUSTER].reshape(-1, 3).max(axis=0))
         start_tri += len(tri)
-        lo.append(tri.reshape(-1, 3).min(axis=0))
-        hi.append(tri.reshape(-1, 3).max(axis=0))
         paths.append(prim.GetPath())
     if not paths:
         return None, []
@@ -231,31 +243,46 @@ def triangles(stage):
         np.concatenate(v0),
         np.concatenate(e1),
         np.concatenate(e2),
-        spans,
+        np.concatenate(owner),
+        np.array(spans),
         np.array(lo),
         np.array(hi),
+        np.array(mesh_lo),
+        np.array(mesh_hi),
+        mesh_clusters,
     ), paths
+
+
+def crossed(o, d, lo, hi):
+    """Which boxes each ray crosses ahead of its origin (slab test). Each box grows by a hair, so
+    a ray along a face shared by two boxes, or into a flat box, isn't lost to rounding."""
+    pad = 1e-6 * (1.0 + np.maximum(np.abs(lo), np.abs(hi)))
+    lo, hi = lo - pad, hi + pad
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a, b = (lo - o) / d, (hi - o) / d
+        near = np.where(np.isnan(a + b), -np.inf, np.minimum(a, b)).max(axis=2)
+        far = np.where(np.isnan(a + b), np.inf, np.maximum(a, b)).min(axis=2)
+    return (near <= far) & (far >= 0)
 
 
 def first_hits(tris, origins, directions, chunk=64, block=4096):
     """The index of the mesh each ray first hits, -1 for none (Möller-Trumbore, both sides),
-    testing `block` triangles at a time of the meshes whose bounds some ray of a chunk crosses."""
+    testing `block` triangles at a time of the clusters whose bounds some ray of a chunk crosses,
+    in the meshes whose bounds one does."""
     hits = np.full(len(origins), -1)
     if tris is None:
         return hits
-    all_v0, all_e1, all_e2, spans, lo, hi = tris
+    all_v0, all_e1, all_e2, owner, spans, lo, hi, mesh_lo, mesh_hi, mesh_clusters = tris
     for s in range(0, len(origins), chunk):
         o, d = origins[s : s + chunk, None, :], directions[s : s + chunk, None, :]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            inv_d = 1.0 / d
-            a, b = (lo - o) * inv_d, (hi - o) * inv_d
-            near = np.where(np.isnan(a + b), -np.inf, np.minimum(a, b)).max(axis=2)
-            far = np.where(np.isnan(a + b), np.inf, np.maximum(a, b)).min(axis=2)
-        meshes = np.flatnonzero(((near <= far) & (far >= 0)).any(axis=0))
+        meshes = np.flatnonzero(crossed(o, d, mesh_lo, mesh_hi).any(axis=0))
         if not len(meshes):
             continue
-        pick = np.concatenate([np.arange(*spans[m]) for m in meshes])
-        owners = np.concatenate([np.full(spans[m][1] - spans[m][0], m) for m in meshes])
+        clusters = np.concatenate([np.arange(*mesh_clusters[m]) for m in meshes])
+        clusters = clusters[crossed(o, d, lo[clusters], hi[clusters]).any(axis=0)]
+        if not len(clusters):
+            continue
+        pick = np.concatenate([np.arange(*spans[c]) for c in clusters])
         best_t = np.full(len(o), np.inf)
         best = np.full(len(o), -1)
         for k in range(0, len(pick), block):
@@ -263,19 +290,23 @@ def first_hits(tris, origins, directions, chunk=64, block=4096):
             v0, e1, e2 = all_v0[tri], all_e1[tri], all_e2[tri]
             p = np.cross(d, e2)
             det = np.einsum("rtk,tk->rt", p, e1)
-            ok = np.abs(det) > 1e-12
+            # Parallel to the triangle, by a measure that scales with its size.
+            ok = np.abs(det) > 1e-12 * np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
             inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
             tv = o - v0
             u = np.einsum("rtk,rtk->rt", tv, p) * inv
             q = np.cross(tv, e1)
             v = np.einsum("rtk,rtk->rt", np.broadcast_to(d, q.shape), q) * inv
             t = np.einsum("rtk,tk->rt", q, e2) * inv
-            t = np.where(ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9), t, np.inf)
+            # A hair of slack, so a ray through an edge two triangles share hits one of them.
+            edge = 1e-9
+            inside = (u >= -edge) & (v >= -edge) & (u + v <= 1 + edge)
+            t = np.where(ok & inside & (t > 1e-9), t, np.inf)
             j = t.argmin(axis=1)
             tj = t[np.arange(len(j)), j]
             closer = tj < best_t
             best_t = np.where(closer, tj, best_t)
-            best = np.where(closer, owners[k : k + block][j], best)
+            best = np.where(closer, owner[tri][j], best)
         hits[s : s + chunk] = best
     return hits
 
