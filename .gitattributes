@@ -2,3 +2,4 @@
 # keeps the same line ends.
 * text=auto eol=lf
 *.exr binary
+*.png binary
