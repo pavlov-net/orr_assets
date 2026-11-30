@@ -256,7 +256,7 @@
     defaultPrim = "World"
     doc = """Scene S04: one chart of 24 colors read twice, as sRGB on the left and as Display P3 on the right, each a Lambert plane under a 5-degree sun. It proves that 8-bit textures decode to the right colors in both color spaces, judged as a CIE76 color difference.
 color_chart.png holds 6 by 4 patches of 32 by 32 texels. Its codes are this scene's own: six neutrals (243, 200, 160, 122, 85 and 52 on every channel), two skin tones, sky, foliage, flower and teal colors, primaries and secondaries. Read as Display P3, the yellow, orange yellow and cyan patches fall outside Rec.709.
-The camera, 1 m above the planes, looks straight down with a view of 3 m by 1 m (focal length 10, apertures 30 and 10), so each 0.2 m patch spans 40 by 40 pixels: patch (column c, row r) of the sRGB chart starts at pixel (40 + 40c, 20 + 40r) and of the P3 chart at (320 + 40c, 20 + 40r). Each region is a patch's middle 16 by 16 pixels.
+The camera, 1 m above the planes, looks straight down with a view of 3 m by 1 m (focal length 10, apertures 30 and 10), so each 0.2 m patch spans 40 by 40 pixels: patch (column c, row r) of the sRGB chart starts at pixel (40 + 40c, 20 + 40r) and of the P3 chart at (320 + 40c, 20 + 40r). Each region is a patch's middle 16 by 16 pixels. The images are read with closest filtering and clamped at their edges: the scene judges decoded colors, and a filter's width at the patch borders is not what it tests.
 The sun is calibration C01's: it shines straight down with normalize = 0 and intensity 1/sin²(2.5°), so a plane of albedo ρ reflects ρ nits, and a white of 1 nit is the albedo 1 the color difference is taken against. A patch's expect is its codes' sRGB decode, and for the P3 chart that decode taken from Display P3 to Rec.709 with the D65 primaries' matrix, negative where the color is outside Rec.709."""
     metersPerUnit = 1
     upAxis = "Y"
@@ -341,6 +341,9 @@ def Xform "World" (
                     asset inputs:file = @color_chart.png@ (
                         colorSpace = "srgb_texture"
                     )
+                    string inputs:filtertype = "closest"
+                    string inputs:uaddressmode = "clamp"
+                    string inputs:vaddressmode = "clamp"
                     float2 inputs:texcoord.connect = </World/Looks/Srgb/Graph/St.outputs:out>
                     color3f outputs:out
                 }
@@ -378,6 +381,9 @@ def Xform "World" (
                     asset inputs:file = @color_chart.png@ (
                         colorSpace = "srgb_displayp3"
                     )
+                    string inputs:filtertype = "closest"
+                    string inputs:uaddressmode = "clamp"
+                    string inputs:vaddressmode = "clamp"
                     float2 inputs:texcoord.connect = </World/Looks/DisplayP3/Graph/St.outputs:out>
                     color3f outputs:out
                 }
