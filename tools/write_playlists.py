@@ -26,7 +26,6 @@ import sys
 from pathlib import Path
 
 from pxr import Sdf, Tf
-
 from render_karma import REPO, reference_dir
 
 OUT = REPO / "build" / "playlists"
