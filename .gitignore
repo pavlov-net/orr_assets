@@ -1,0 +1,3 @@
+# Karma references, which releases upload.
+*.ref/
+__pycache__/

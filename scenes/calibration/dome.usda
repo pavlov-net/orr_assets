@@ -1,0 +1,61 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "Camera"
+    {
+        float focalLength = 10.0
+        float horizontalAperture = 20.0
+        float verticalAperture = 20.0
+        float2 clippingRange = (0.01, 10000)
+        double3 xformOp:translate = (0.0, 0.0, 0.0)
+        float3 xformOp:rotateXYZ = (0.0, 0.0, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def Mesh "Floor"
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1000.0, -1.0, 1000.0), (1000.0, -1.0, 1000.0), (1000.0, -1.0, -1000.0), (-1000.0, -1.0, -1000.0)]
+        rel material:binding = </World/Looks/Lambert>
+    }
+    def DomeLight "Sky"
+    {
+        asset inputs:texture:file = @252200f23d9740a25fa870f0db7761d17852613e70b5d3a5cbfb9caa28ba88c3.exr@
+        token inputs:texture:format = "latlong"
+        float inputs:intensity = 2.0
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 10.0
+        float inputs:intensity = 50.0
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-24.505067825317383, -160.2328338623047, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Lambert"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Lambert/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.8, 0.5, 0.2)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+}

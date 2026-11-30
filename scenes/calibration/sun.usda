@@ -1,0 +1,54 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "Camera"
+    {
+        float focalLength = 10.0
+        float horizontalAperture = 20.0
+        float verticalAperture = 20.0
+        float2 clippingRange = (0.01, 10000)
+        double3 xformOp:translate = (0.0, 1.0, 0.0)
+        float3 xformOp:rotateXYZ = (-90.0, 0.0, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def Mesh "Plane"
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.0078125, 0.0, 50.0), (50.0, 0.0, 50.0), (50.0, 0.0, -50.0), (0.0078125, 0.0, -50.0)]
+        rel material:binding = </World/Looks/Lambert>
+    }
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 0.5299999713897705
+        float inputs:intensity = 46747.3125
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Lambert"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Lambert/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.8, 0.5, 0.2)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+}

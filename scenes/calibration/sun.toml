@@ -1,0 +1,35 @@
+# Written by tools/make_calibration.py; edit that and run it again.
+
+[scene]
+id = "C01"
+usd = "sun.usda"
+tags = ["calibration"]
+
+[render]
+extent = [64, 64]
+exposure = { manual_ev100 = 2 }
+
+[[oracle]]
+kind = "karma-cpu"
+spp = 1024
+replicas = 2
+
+[[region]]
+name = "beside_edge"
+rect = [28, 8, 32, 56]
+expect = [0.0, 0.0, 0.0]
+
+[[region]]
+name = "edge_column"
+rect = [32, 8, 33, 56]
+expect = [0.6, 0.375, 0.15]
+
+[[region]]
+name = "past_edge"
+rect = [33, 8, 34, 56]
+expect = [0.8, 0.5, 0.2]
+
+[[region]]
+name = "lit"
+rect = [40, 8, 60, 56]
+expect = [0.8, 0.5, 0.2]
