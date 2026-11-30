@@ -1,8 +1,8 @@
 """Renders and checks the Karma CPU references of scenes. Run it with the hython of Houdini 22
 or later, which brings husk, pxr, OpenImageIO and numpy:
 
-    hython karma/render.py scenes/calibration/sun.usda [more scenes ...]
-    hython karma/render.py --stale scenes/calibration/*.usda
+    hython tools/render_karma.py scenes/calibration/sun.usda [more scenes ...]
+    hython tools/render_karma.py --stale scenes/calibration/*.usda
 
 A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
 `id`, `tags`, `extent` [width, height], either `karma` (`spp`, and `replicas`, at least 2) or
@@ -12,10 +12,11 @@ it), and optional `regions`: one dictionary per region, named as an identifier, 
 or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
 camera.
 
-For each scene it writes `<name>.ref/` beside it: `0.exr`, `1.exr`, ... (one replica per
-`replicas`, each from its own seed), `aovs.exr` (replica 0's albedo, normal and depth),
-`<k>.usda` (the layer husk rendered replica k from) and `sidecar.json` (what was rendered, how,
-by what, and what the checks found). Its `render_key` hashes what the pixels depend on: the
+Scenes live under `scenes/`, and each one's reference goes to the same path under
+`build/karma/`, less `.usda` (`build/karma/lights/point/` for `scenes/lights/point.usda`):
+`0.exr`, `1.exr`, ... (one replica per `replicas`, each from its own seed), `aovs.exr` (replica
+0's albedo, normal and depth), `<k>.usda` (the layer husk rendered replica k from) and
+`sidecar.json` (what was rendered, how, by what, and what the checks found). Its `render_key` hashes what the pixels depend on: the
 scene without its test data, every file it reads, the layer husk reads with the settings
 below, husk's flags, Karma's version, and OCIO's matrix into the rendering space. Editing its
 id, tags, regions or gates, or the layer's `doc`, leaves the key as it was. `--stale` lists
@@ -30,8 +31,8 @@ Rendering exits 1 if any reference fails its checks:
   `[r, g, b]`) holds within the replicas' noise, or a small floor where they have almost
   none. The calibration scenes prove the settings below this way.
 Every pixel must be finite, the image must not be black, and the replicas must differ. A
-reference that fails stays in `<name>.ref.partial/` and leaves the `<name>.ref/` before it as
-it was.
+reference that fails stays in `<name>.partial/` beside it and leaves the reference before it
+as it was. Deleting `build/` removes every reference.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
 - a fixed number of samples in every pixel (`spp`), one indirect ray per bounce, no adaptive
@@ -139,7 +140,7 @@ AOVS = [
 
 
 def fail(msg):
-    sys.exit(f"render.py: {msg}")
+    sys.exit(f"render_karma.py: {msg}")
 
 
 def sha256(path):
@@ -278,9 +279,11 @@ def render_key(path, header, camera, lights, karma_version, matrix):
     copy.customLayerData = data
     copy.documentation = ""
     key = hashlib.sha256(copy.ExportToString().encode())
-    # Replica 0's layer holds the settings, the render vars and the light overrides.
+    # Replica 0's layer holds the settings, the render vars and the light overrides. Its path
+    # to the scene, hashed above, says only where the reference is written.
     settings = settings_layer(reference_dir(path) / "0.usda", path, camera, header["extent"],
                               header["karma"]["spp"], outputs(0), lights)
+    settings.subLayerPaths.clear()
     key.update(settings.ExportToString().encode())
     inputs = {"seeds": seeds(header["karma"]["replicas"]), "husk": HUSK_FLAGS,
               "rendering_space": RENDERING_SPACE,
@@ -557,7 +560,12 @@ def check(images, regions, matrix):
 
 
 def reference_dir(scene):
-    return scene.parent / f"{scene.stem}.ref"
+    """`build/karma/` and the scene's path under `scenes/`, less `.usda`."""
+    try:
+        relative = scene.relative_to(REPO / "scenes")
+    except ValueError:
+        fail(f"{scene}: not under {REPO / 'scenes'}")
+    return REPO / "build" / "karma" / relative.with_suffix("")
 
 
 def prepare(scene, karma_version, matrix):
@@ -604,7 +612,7 @@ def render(scene, husk, ocio_path, matrix, provenance):
     done = reference_dir(scene)
     out = done.with_name(done.name + ".partial")
     shutil.rmtree(out, ignore_errors=True)
-    out.mkdir()
+    out.mkdir(parents=True)
 
     seconds = []
     for k, seed in enumerate(seeds(replicas)):
@@ -683,7 +691,7 @@ def main():
         "rendering_space": RENDERING_SPACE,
         "script_commit": git("rev-parse", "HEAD"),
         # Whether the script differs from that commit, which then doesn't name what made this.
-        "script_dirty": bool(git("status", "--porcelain", "--", "karma")),
+        "script_dirty": bool(git("status", "--porcelain", "--", str(Path(__file__).resolve()))),
     }
     for scene in scenes:  # so that a bad scene fails before anything renders
         prepare(scene, version, matrix)

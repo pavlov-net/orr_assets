@@ -6,7 +6,7 @@ editing it.
     python tools/make_calibration.py
 
 Each scene proves one part of the Karma script before any reference it renders is kept, and
-karma/render.py checks it through its regions' `expect`:
+tools/render_karma.py checks it through its regions' `expect`:
 
 - sun: a Lambert plane facing a DistantLight with `normalize = 0`, whose edge crosses a pixel
   column a quarter of the way in. It proves the distant light's units (`L π sin²θmax` lux) and
