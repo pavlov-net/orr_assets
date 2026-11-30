@@ -10,7 +10,7 @@ A scene's test data is in its layer header, under `customLayerData`'s `orr` dict
 it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
 [x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
 or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
-camera.
+camera. The script renders nothing until every scene passes tools/lint_scenes.py's checks.
 
 Scenes live under `scenes/`, and each one's reference goes to the same path under
 `build/karma/`, with `.ref` for `.usda` (`build/karma/lights/point.ref/` for
@@ -66,7 +66,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import re
 import time
 from pathlib import Path
 
@@ -74,6 +73,8 @@ import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdUtils
+
+from lint_scenes import AUTHORED_SPACE, SceneError, lint
 
 REPO = Path(__file__).resolve().parent.parent
 RENDERER = "BRAY_HdKarma"
@@ -84,8 +85,6 @@ NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
 # orr's working space, and so Karma's rendering space, by OCIO's aliases.
 RENDERING_SPACE = "lin_rec2020_scene"
-# The space USD takes a color without a color space to be in.
-AUTHORED_SPACE = "lin_rec709_scene"
 LUMINANCE = np.array([0.2627, 0.6780, 0.0593])
 # Linear Rec.709 to linear Rec.2020 (ITU-R BT.2087).
 BT2087 = np.array([[0.6274039, 0.3292830, 0.0433131],
@@ -197,71 +196,6 @@ def rendering_config(directory):
     return path, config.getName(), matrix
 
 
-def ints(value, n):
-    """`value` as a list of `n` ints, or None."""
-    try:
-        values = list(value)
-    except TypeError:
-        return None
-    if len(values) != n or not all(type(v) is int for v in values):
-        return None
-    return values
-
-
-def read_header(path):
-    """The scene's test data, checked so that nothing fails on it after rendering starts."""
-    layer = Sdf.Layer.FindOrOpen(str(path))
-    if layer is None:
-        fail(f"{path}: not a USD layer")
-    header = layer.customLayerData.get("orr")
-    if not isinstance(header, dict):
-        fail(f"{path}: no customLayerData orr dictionary")
-    scene_id = header.get("id")
-    if not isinstance(scene_id, str) or not scene_id:
-        fail(f"{path}: no id")
-    extent = ints(header.get("extent"), 2)
-    if extent is None or min(extent) < 1:
-        fail(f"{scene_id}: extent is not 2 positive integers")
-    karma = header.get("karma")
-    if ("furnace" in header) == (karma is not None):
-        fail(f"{scene_id}: needs one of karma and furnace")
-    furnace = header.get("furnace", 1.0)
-    if type(furnace) not in (int, float) or not np.isfinite(furnace):
-        fail(f"{scene_id}: furnace is not a number")
-    if karma is not None:
-        if not isinstance(karma, dict):
-            fail(f"{scene_id}: karma is not a dictionary")
-        spp, replicas = karma.get("spp"), karma.get("replicas")
-        if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
-            fail(f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the convergence check "
-                 "compares at least 2")
-    regions = []
-    if not isinstance(header.get("regions", {}), dict):
-        fail(f"{scene_id}: regions is not a dictionary")
-    for name, region in sorted(header.get("regions", {}).items()):
-        what = f"{scene_id} region {name}"
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            fail(f"{what}: the name is not an identifier")
-        if not isinstance(region, dict):
-            fail(f"{what}: not a dictionary")
-        rect = ints(region.get("rect"), 4)
-        if rect is None:
-            fail(f"{what}: rect is not 4 integers")
-        x0, y0, x1, y1 = rect
-        if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
-            fail(f"{what}: rect {rect} is not inside {extent}")
-        try:
-            values = list(region["expect"])
-        except (KeyError, TypeError):
-            values = []
-        if len(values) not in (1, 3) or not all(
-                type(v) in (int, float) and np.isfinite(v) for v in values):
-            fail(f"{what}: expect is not 1 or 3 finite numbers")
-        expect = [float(v) for v in values]
-        regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "karma": karma, "regions": regions}
-
-
 def seeds(replicas):
     return list(range(replicas))
 
@@ -306,21 +240,6 @@ def render_key(path, header, camera, lights, karma_version, matrix):
             name = str(file)
         key.update(f"\n{name} {sha256(file)}".encode())
     return key.hexdigest()
-
-
-def scene_camera(stage, extent):
-    cameras = [p for p in stage.Traverse() if p.IsA(UsdGeom.Camera)]
-    if len(cameras) != 1:
-        fail(f"{stage.GetRootLayer().identifier}: {len(cameras)} cameras, not 1")
-    camera = UsdGeom.Camera(cameras[0])
-    aperture = (camera.GetHorizontalApertureAttr().Get()
-                / camera.GetVerticalApertureAttr().Get())
-    if abs(aperture / (extent[0] / extent[1]) - 1.0) > 1e-4:
-        fail(f"{camera.GetPath()}: aperture aspect {aperture} is not the extent's")
-    for name in camera.GetSchemaAttributeNames():
-        if name.startswith("exposure") and camera.GetPrim().GetAttribute(name).HasAuthoredValue():
-            fail(f"{camera.GetPath()}: {name} is authored; references are scene-referred")
-    return camera.GetPath()
 
 
 def light_overrides(stage):
@@ -372,23 +291,6 @@ def light_overrides(stage):
             attrs["inputs:intensity"] = (Sdf.ValueTypeNames.Float,
                                          float(intensity * math.pi * radius**2))
     return overrides
-
-
-def check_colors(stage):
-    """Fails on a color with no color space. Karma takes such a color as in its rendering space,
-    where USD and orr take it as linear Rec.709, so a scene states its colors' space, as one
-    ColorSpaceAPI on its root prim can for all of them."""
-    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-        for attr in prim.GetAttributes():
-            if attr.GetName() == "inputs:enableColorTemperature" and attr.Get():
-                fail(f"{attr.GetPath()}: a color temperature, which orr multiplies in linear "
-                     "Rec.709")
-            # A connected input takes its source's color, converted where Karma reads it.
-            if (attr.GetTypeName().role == "Color" and attr.HasAuthoredValue()
-                    and not attr.HasAuthoredConnections()
-                    and not Usd.ColorSpaceAPI.ComputeColorSpaceName(attr, None)):
-                fail(f"{attr.GetPath()}: a color with no color space; apply ColorSpaceAPI with "
-                     f"colorSpace:name = \"{AUTHORED_SPACE}\" to the scene's root prim")
 
 
 def targets(prim, name, paths):
@@ -573,13 +475,12 @@ def reference_dir(scene):
 
 
 def prepare(scene, karma_version, matrix):
-    """The scene's header, camera, light overrides and render key."""
-    header = read_header(scene)
+    """The scene's header, camera, light overrides and render key, once tools/lint_scenes.py's
+    checks pass."""
+    stage, camera, header = lint(scene)
     if header["karma"] is None:
         return header, None, None, None
-    stage = Usd.Stage.Open(str(scene))
-    camera = scene_camera(stage, header["extent"])
-    check_colors(stage)
+    camera = camera.GetPath()
     lights = light_overrides(stage)
     return header, camera, lights, render_key(scene, header, camera, lights, karma_version,
                                               matrix)
@@ -604,8 +505,8 @@ def stale(scene, karma_version, matrix):
             or sidecar.get("regions") != header["regions"] or sidecar.get("criteria") != CRITERIA)
 
 
-def render(scene, husk, ocio_path, matrix, provenance):
-    header, camera, lights, key = prepare(scene, provenance["karma_version"], matrix)
+def render(scene, prepared, husk, ocio_path, matrix, provenance):
+    header, camera, lights, key = prepared
     scene_id, extent = header["id"], header["extent"]
     if key is None:
         print(f"{scene_id}: a furnace scene, which has no Karma reference")
@@ -695,13 +596,18 @@ def main():
         "rendering_space": RENDERING_SPACE,
         "script_commit": git("rev-parse", "HEAD"),
         # Whether the script differs from that commit, which then doesn't name what made this.
-        "script_dirty": bool(git("status", "--porcelain", "--", str(Path(__file__).resolve()))),
+        "script_dirty": bool(git("status", "--porcelain", "--", str(Path(__file__).resolve()),
+                                 str(Path(__file__).resolve().with_name("lint_scenes.py")))),
     }
-    for scene in scenes:  # so that a bad scene fails before anything renders
-        prepare(scene, version, matrix)
-    passed = [render(scene, husk, ocio_path, matrix, provenance) for scene in scenes]
+    # Every scene first, so that a bad one fails before anything renders.
+    prepared = [prepare(scene, version, matrix) for scene in scenes]
+    passed = [render(scene, p, husk, ocio_path, matrix, provenance)
+              for scene, p in zip(scenes, prepared)]
     sys.exit(0 if all(passed) else 1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SceneError as e:
+        fail(str(e))

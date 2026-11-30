@@ -30,7 +30,10 @@
         }
     }
     defaultPrim = "World"
-    doc = "Calibration: a latlong dome of 8 x 4 constant blocks and a sun over a Lambert plane. Written by tools/make_calibration.py."
+    doc = """Calibration C03: a latlong dome of 8 x 4 constant blocks and a sun over a Lambert plane. It proves the dome's orientation, handedness and intensity scale, seen directly and as light, and that the camera sees a distant light's disc.
+The camera at the origin looks along -Z with a 90-degree square view; the floor is at y = -1, of albedo ρ = (0.8, 0.5, 0.2). dome_blocks.exr is a 512 x 256 latlong of 45-degree blocks, the block in row r (from the top) and column c having color ((c + 1)/8, (r + 1)/4, 0.5), at intensity 2. In UsdLux's latlong, texture column u is at longitude π - 2πu and row v at latitude π/2 - πv, with longitude 0 along +Z and π/2 along +X. So sky_left sees column 7 of row 1 and expects 2 (1, 0.5, 0.5), and sky_right sees column 0 of row 1 and expects 2 (0.125, 0.5, 0.5); each region is at least 2.5 degrees inside its block, clear of the texture filter.
+The sun is a DistantLight of angle 10 degrees and radiance 50 (normalize = 0), aimed through pixel (20.5, 16.5); sun_disc lies at least 1 degree inside its disc and expects its block (2 (1, 0.5, 0.5)) plus 50.
+The floor sees rows 0 and 1, each block π/4 wide in longitude, with cosine-weighted solid angle (sin²φ1 - sin²φ0)/2 · π/4 = π/16 per block. So E = Σ 2 · color · π/16 over those 16 blocks, plus the sun's L π sin²(5°) cosθ, its disc wholly above the horizon. The floor's expect is ρ E / π, the product taken in linear Rec.2020 (ITU-R BT.2087), as orr and Karma multiply colors, and given in linear Rec.709."""
     metersPerUnit = 1
     upAxis = "Y"
 )
