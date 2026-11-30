@@ -41,24 +41,31 @@ def string(text):
 
 
 def entry(scene):
-    """The scene's tags and its playlist entry; None for a layer with no test data. A layer
-    that won't open is listed with no tags, for orr to report it."""
+    """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
+    layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
+    report it."""
     name = scene.relative_to(REPO / "scenes").with_suffix("").as_posix()
     try:
         layer = Sdf.Layer.FindOrOpen(str(scene))
     except Tf.ErrorException:
         layer = None
-    header = layer.customLayerData.get("orr") if layer else None
-    if layer and not isinstance(header, dict):
+    if layer and "orr" not in layer.customLayerData:
         return None
-    tags = header.get("tags", []) if header else []
+    header = layer.customLayerData["orr"] if layer else None
+    if not isinstance(header, dict):
+        header = {"tags": ["quick"]}
+    tags = header.get("tags")
     lines = ["[[scene]]", f"name = {string(name)}", f"stage = {string(relative(scene))}"]
     sidecar = reference_dir(scene) / "sidecar.json"
-    if header and "karma" in header and sidecar.is_file():
-        replicas = json.loads(sidecar.read_text())["replicas"]
-        paths = ", ".join(string(relative(sidecar.parent / r)) for r in replicas)
-        lines += [f"replicas = [{paths}]", f"sidecar = {string(relative(sidecar))}"]
-    return tags, "\n".join(lines) + "\n"
+    if "karma" in header and sidecar.is_file():
+        try:
+            replicas = json.loads(sidecar.read_text(encoding="utf-8"))["replicas"]
+            paths = ", ".join(string(relative(sidecar.parent / r)) for r in replicas)
+            lines.append(f"replicas = [{paths}]")
+        except (ValueError, KeyError, TypeError):
+            pass  # The sidecar alone, which orr reports as broken.
+        lines.append(f"sidecar = {string(relative(sidecar))}")
+    return tags if isinstance(tags, list) else [], "\n".join(lines) + "\n"
 
 
 def main():
@@ -70,7 +77,7 @@ def main():
         "complete": [text for _, text in entries],
     }
     for name, texts in playlists.items():
-        (OUT / f"{name}.toml").write_text("\n".join(texts))
+        (OUT / f"{name}.toml").write_text("\n".join(texts), encoding="utf-8")
         print(f"{OUT / name}.toml: {len(texts)} scenes")
 
 
