@@ -49,7 +49,7 @@ def Xform "World" (
         float focalLength = 10.0
         float horizontalAperture = 20.0
         float verticalAperture = 20.0
-        float2 clippingRange = (0.01, 10000)
+        float2 clippingRange = (0.01, 1000000)
         double3 xformOp:translate = (0.0, 1.0, 0.0)
         float3 xformOp:rotateXYZ = (-90.0, 0.0, 0.0)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
