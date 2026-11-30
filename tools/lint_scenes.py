@@ -72,8 +72,10 @@ def read_header(path):
             raise SceneError(f"{scene_id}: karma is not a dictionary")
         spp, replicas = karma.get("spp"), karma.get("replicas")
         if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
-            raise SceneError(f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the "
-                             "convergence check compares at least 2")
+            raise SceneError(
+                f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the "
+                "convergence check compares at least 2"
+            )
     regions = []
     if not isinstance(header.get("regions", {}), dict):
         raise SceneError(f"{scene_id}: regions is not a dictionary")
@@ -94,7 +96,8 @@ def read_header(path):
         except (KeyError, TypeError):
             values = []
         if len(values) not in (1, 3) or not all(
-                type(v) in (int, float) and np.isfinite(v) for v in values):
+            type(v) in (int, float) and np.isfinite(v) for v in values
+        ):
             raise SceneError(f"{what}: expect is not 1 or 3 finite numbers")
         expect = [float(v) for v in values]
         regions.append({"name": name, "rect": rect, "expect": expect})
@@ -115,8 +118,9 @@ def scene_camera(stage, extent):
         raise SceneError(f"{camera.GetPath()}: aperture aspect {aperture} is not the extent's")
     for name in camera.GetSchemaAttributeNames():
         if name.startswith("exposure") and camera.GetPrim().GetAttribute(name).HasAuthoredValue():
-            raise SceneError(f"{camera.GetPath()}: {name} is authored; references are "
-                             "scene-referred")
+            raise SceneError(
+                f"{camera.GetPath()}: {name} is authored; references are scene-referred"
+            )
     return camera
 
 
@@ -127,24 +131,33 @@ def check_colors(stage):
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         for attr in prim.GetAttributes():
             if attr.GetName() == "inputs:enableColorTemperature" and attr.Get():
-                raise SceneError(f"{attr.GetPath()}: a color temperature, which orr multiplies "
-                                 "in linear Rec.709")
+                raise SceneError(
+                    f"{attr.GetPath()}: a color temperature, which orr multiplies in linear Rec.709"
+                )
             # A connected input takes its source's color, converted where Karma reads it.
-            if (attr.GetTypeName().role == "Color" and attr.HasAuthoredValue()
-                    and not attr.HasAuthoredConnections()
-                    and not Usd.ColorSpaceAPI.ComputeColorSpaceName(attr, None)):
-                raise SceneError(f"{attr.GetPath()}: a color with no color space; apply "
-                                 f"ColorSpaceAPI with colorSpace:name = \"{AUTHORED_SPACE}\" to "
-                                 "the scene's root prim")
+            if (
+                attr.GetTypeName().role == "Color"
+                and attr.HasAuthoredValue()
+                and not attr.HasAuthoredConnections()
+                and not Usd.ColorSpaceAPI.ComputeColorSpaceName(attr, None)
+            ):
+                raise SceneError(
+                    f"{attr.GetPath()}: a color with no color space; apply "
+                    f'ColorSpaceAPI with colorSpace:name = "{AUTHORED_SPACE}" to '
+                    "the scene's root prim"
+                )
 
 
 def check_bindings(stage):
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-        if (any(r.GetName().startswith("material:binding") and r.GetTargets()
-                for r in prim.GetRelationships())
-                and not prim.HasAPI(UsdShade.MaterialBindingAPI)):
-            raise SceneError(f"{prim.GetPath()}: binds a material without MaterialBindingAPI, "
-                             "which Karma then ignores")
+        if any(
+            r.GetName().startswith("material:binding") and r.GetTargets()
+            for r in prim.GetRelationships()
+        ) and not prim.HasAPI(UsdShade.MaterialBindingAPI):
+            raise SceneError(
+                f"{prim.GetPath()}: binds a material without MaterialBindingAPI, "
+                "which Karma then ignores"
+            )
 
 
 def triangles(stage):
@@ -155,38 +168,51 @@ def triangles(stage):
     start_tri = 0
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         if prim.IsA(UsdGeom.PointInstancer):
-            raise SceneError(f"{prim.GetPath()}: a PointInstancer, which the region check can't "
-                             "place")
+            raise SceneError(
+                f"{prim.GetPath()}: a PointInstancer, which the region check can't place"
+            )
         if not prim.IsA(UsdGeom.Gprim):
             continue
         gprim = UsdGeom.Gprim(prim)
-        if (gprim.ComputeVisibility() == UsdGeom.Tokens.invisible
-                or gprim.ComputePurpose() in (UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide)):
+        if gprim.ComputeVisibility() == UsdGeom.Tokens.invisible or gprim.ComputePurpose() in (
+            UsdGeom.Tokens.proxy,
+            UsdGeom.Tokens.guide,
+        ):
             continue
         if not prim.IsA(UsdGeom.Mesh):
-            raise SceneError(f"{prim.GetPath()}: a {prim.GetTypeName()}, where the region check "
-                             "sees only meshes")
+            raise SceneError(
+                f"{prim.GetPath()}: a {prim.GetTypeName()}, where the region check sees only meshes"
+            )
         mesh = UsdGeom.Mesh(prim)
         if mesh.GetSubdivisionSchemeAttr().Get() != UsdGeom.Tokens.none:
-            raise SceneError(f"{prim.GetPath()}: a subdivision surface, where the region check "
-                             "sees only flat faces; author subdivisionScheme = \"none\"")
+            raise SceneError(
+                f"{prim.GetPath()}: a subdivision surface, where the region check "
+                'sees only flat faces; author subdivisionScheme = "none"'
+            )
         holes = set(mesh.GetHoleIndicesAttr().Get() or [])
         points = np.array(mesh.GetPointsAttr().Get() or [], dtype=np.float64).reshape(-1, 3)
         counts = list(mesh.GetFaceVertexCountsAttr().Get() or [])
         indices = np.array(mesh.GetFaceVertexIndicesAttr().Get() or [], dtype=np.int64)
         if not counts:
             continue
-        if (min(counts) < 3 or sum(counts) != len(indices) or indices.min() < 0
-                or indices.max() >= len(points)):
-            raise SceneError(f"{prim.GetPath()}: faceVertexCounts, faceVertexIndices and points "
-                             "don't make faces")
+        if (
+            min(counts) < 3
+            or sum(counts) != len(indices)
+            or indices.min() < 0
+            or indices.max() >= len(points)
+        ):
+            raise SceneError(
+                f"{prim.GetPath()}: faceVertexCounts, faceVertexIndices and points don't make faces"
+            )
         world = np.array(cache.GetLocalToWorldTransform(prim), dtype=np.float64)
         points = points @ world[:3, :3] + world[3, :3]
         fans, start = [], 0
         for face, n in enumerate(counts):  # each polygon but a hole as a fan
             if face not in holes:
-                fans += [(indices[start], indices[start + k], indices[start + k + 1])
-                         for k in range(1, n - 1)]
+                fans += [
+                    (indices[start], indices[start + k], indices[start + k + 1])
+                    for k in range(1, n - 1)
+                ]
             start += n
         if not fans:
             continue
@@ -201,8 +227,14 @@ def triangles(stage):
         paths.append(prim.GetPath())
     if not paths:
         return None, []
-    return (np.concatenate(v0), np.concatenate(e1), np.concatenate(e2), spans,
-            np.array(lo), np.array(hi)), paths
+    return (
+        np.concatenate(v0),
+        np.concatenate(e1),
+        np.concatenate(e2),
+        spans,
+        np.array(lo),
+        np.array(hi),
+    ), paths
 
 
 def first_hits(tris, origins, directions, chunk=64, block=4096):
@@ -213,7 +245,7 @@ def first_hits(tris, origins, directions, chunk=64, block=4096):
         return hits
     all_v0, all_e1, all_e2, spans, lo, hi = tris
     for s in range(0, len(origins), chunk):
-        o, d = origins[s:s + chunk, None, :], directions[s:s + chunk, None, :]
+        o, d = origins[s : s + chunk, None, :], directions[s : s + chunk, None, :]
         with np.errstate(divide="ignore", invalid="ignore"):
             inv_d = 1.0 / d
             a, b = (lo - o) * inv_d, (hi - o) * inv_d
@@ -227,7 +259,7 @@ def first_hits(tris, origins, directions, chunk=64, block=4096):
         best_t = np.full(len(o), np.inf)
         best = np.full(len(o), -1)
         for k in range(0, len(pick), block):
-            tri = pick[k:k + block]
+            tri = pick[k : k + block]
             v0, e1, e2 = all_v0[tri], all_e1[tri], all_e2[tri]
             p = np.cross(d, e2)
             det = np.einsum("rtk,tk->rt", p, e1)
@@ -243,8 +275,8 @@ def first_hits(tris, origins, directions, chunk=64, block=4096):
             tj = t[np.arange(len(j)), j]
             closer = tj < best_t
             best_t = np.where(closer, tj, best_t)
-            best = np.where(closer, owners[k:k + block][j], best)
-        hits[s:s + chunk] = best
+            best = np.where(closer, owners[k : k + block][j], best)
+        hits[s : s + chunk] = best
     return hits
 
 
@@ -256,15 +288,21 @@ def check_regions(stage, camera, header):
     tris, paths = triangles(stage)
     for region in header["regions"]:
         x0, y0, x1, y1 = region["rect"]
-        rays = [frustum.ComputePickRay(Gf.Vec2d(2.0 * (x + 0.5) / width - 1.0,
-                                            1.0 - 2.0 * (y + 0.5) / height))
-                for y in range(y0, y1) for x in range(x0, x1)]
+        rays = [
+            frustum.ComputePickRay(
+                Gf.Vec2d(2.0 * (x + 0.5) / width - 1.0, 1.0 - 2.0 * (y + 0.5) / height)
+            )
+            for y in range(y0, y1)
+            for x in range(x0, x1)
+        ]
         origins = np.array([r.startPoint for r in rays])
         directions = np.array([r.direction for r in rays])
         seen = {paths[h] if h >= 0 else "nothing" for h in first_hits(tris, origins, directions)}
         if len(seen) > 1:
-            raise SceneError(f"{header['id']} region {region['name']}: sees "
-                             f"{', '.join(sorted(map(str, seen)))}, not one thing")
+            raise SceneError(
+                f"{header['id']} region {region['name']}: sees "
+                f"{', '.join(sorted(map(str, seen)))}, not one thing"
+            )
 
 
 def lint(path):
@@ -292,7 +330,8 @@ def is_scene(path):
 
 def main():
     paths = [Path(a) for a in sys.argv[1:]] or [
-        p for p in sorted((REPO / "scenes").rglob("*.usda")) if is_scene(p)]
+        p for p in sorted((REPO / "scenes").rglob("*.usda")) if is_scene(p)
+    ]
     failed = 0
     for path in paths:
         try:
