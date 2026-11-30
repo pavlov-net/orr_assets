@@ -17,7 +17,9 @@ def Xform "World"
         float3 xformOp:rotateXYZ = (0.0, 0.0, 0.0)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
     }
-    def Mesh "Floor"
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
     {
         uniform token subdivisionScheme = "none"
         int[] faceVertexCounts = [4]

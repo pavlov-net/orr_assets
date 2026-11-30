@@ -74,7 +74,9 @@ def camera(translate, rotate):
 
 def plane(name, corners):
     """A one-quad mesh whose corners wind counterclockwise seen from the side it faces."""
-    return f"""    def Mesh "{name}"
+    return f"""    def Mesh "{name}" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
     {{
         uniform token subdivisionScheme = "none"
         int[] faceVertexCounts = [4]
@@ -164,7 +166,9 @@ def sun():
     height = 1.0
     edge_column, edge_share = 32, 0.75
     edge_x = height * (2.0 * (edge_column + 1 - edge_share) / EXTENT - 1.0)
-    angle = f32(0.53)
+    # Karma takes a distant light's cone in single precision: at 0.53 degrees its 1 - cos θmax
+    # loses 0.25%, at 5 degrees under 1e-4.
+    angle = f32(5.0)
     sin2 = math.sin(math.radians(angle / 2.0)) ** 2
     # Radiance chosen so the plane's illuminance is about π lux: it reflects about its albedo
     # in nits.

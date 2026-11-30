@@ -90,15 +90,15 @@ SETTINGS = {
     "karma:object:ssslimit": (Sdf.ValueTypeNames.Float, DEPTH),
 }
 
-# Render vars: name, source, source type, data type. The beauty is every light path Karma
-# images, as its own beauty is.
-BEAUTY = ("C", "C.*[LO]", "lpe", "color4f")
+# Render vars: name, source, source type, data type, the format husk writes. The beauty is every
+# light path Karma images, as its own beauty is; the AOVs take the sources Karma's render
+# settings LOP gives its albedo, normal and camera-space depth.
+BEAUTY = ("C", "C.*[LO]", "lpe", "color4f", "color4f")
 AOVS = [
-    ("albedo", "albedo", "raw", "color3f"),
-    ("N", "N", "raw", "normal3f"),
-    ("depth", "Pz", "raw", "float"),
+    ("albedo", "CDA", "lpe", "color3f", "color3f"),
+    ("N", "ray:hitN", "raw", "normal3f", "float3"),
+    ("depth", "ray:hitPz", "raw", "float", "float"),
 ]
-FORMATS = {"color4f": "color4f", "color3f": "color3f", "normal3f": "vector3f", "float": "float"}
 
 
 def fail(msg):
@@ -171,15 +171,16 @@ def targets(prim, name, paths):
 
 def add_product(product, vars_scope, product_name, render_vars):
     paths = []
-    for name, source, source_type, data_type in render_vars:
+    for name, source, source_type, data_type, file_format in render_vars:
         path = vars_scope.path.AppendChild(name)
         var = Sdf.PrimSpec(vars_scope, name, Sdf.SpecifierDef, "RenderVar")
         attrs = [
             ("sourceName", Sdf.ValueTypeNames.String, source),
             ("sourceType", Sdf.ValueTypeNames.Token, source_type),
             ("dataType", Sdf.ValueTypeNames.Token, data_type),
-            ("driver:parameters:aov:name", Sdf.ValueTypeNames.String, name),
-            ("driver:parameters:aov:format", Sdf.ValueTypeNames.String, FORMATS[data_type]),
+            ("driver:parameters:aov:husk:name", Sdf.ValueTypeNames.String, name),
+            ("driver:parameters:aov:husk:format", Sdf.ValueTypeNames.Token, file_format),
+            ("driver:parameters:aov:husk:multiSampled", Sdf.ValueTypeNames.Bool, True),
             # Each pixel the mean of its own samples.
             ("driver:parameters:aov:karma:filter", Sdf.ValueTypeNames.String, '["ubox", {}]'),
         ]
@@ -368,8 +369,11 @@ def main():
     parser.add_argument("manifests", nargs="+", type=Path)
     args = parser.parse_args()
     husk = husk_path()
-    version = subprocess.run([str(husk), "--version"], check=True, capture_output=True,
-                             text=True).stdout.strip()
+    # husk exits with status 1 after printing its version.
+    result = subprocess.run([str(husk), "--version"], capture_output=True, text=True)
+    version = result.stdout.strip()
+    if " version " not in version:
+        fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
     provenance = {
         "karma_version": version,
         "ocio_config": check_rendering_space(),

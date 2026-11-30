@@ -17,7 +17,9 @@ def Xform "World"
         float3 xformOp:rotateXYZ = (-90.0, 0.0, 0.0)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
     }
-    def Mesh "Plane"
+    def Mesh "Plane" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
     {
         uniform token subdivisionScheme = "none"
         int[] faceVertexCounts = [4]
@@ -27,8 +29,8 @@ def Xform "World"
     }
     def DistantLight "Sun"
     {
-        float inputs:angle = 0.5299999713897705
-        float inputs:intensity = 46747.3125
+        float inputs:angle = 5.0
+        float inputs:intensity = 525.5824584960938
         bool inputs:normalize = 0
         float3 xformOp:rotateXYZ = (-90, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]

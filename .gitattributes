@@ -1,0 +1,3 @@
+# Scenes and manifests are hashed by their bytes, so every checkout keeps the same line ends.
+* text=auto eol=lf
+*.exr binary
