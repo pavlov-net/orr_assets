@@ -22,6 +22,7 @@ A layer under `scenes/` with no `orr` test data in its header isn't a scene and 
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from pxr import Sdf, Tf
@@ -42,7 +43,7 @@ def string(text):
 
 def strings(value):
     """The strings of `value`, a USD string[], which Sdf returns as a Vt.StringArray."""
-    if isinstance(value, str):
+    if isinstance(value, (str, dict)):
         return []
     try:
         return [v for v in value if isinstance(v, str)]
@@ -87,6 +88,8 @@ def main():
         "complete": [text for _, text in entries],
     }
     for name, texts in playlists.items():
+        if not texts:
+            sys.exit(f"no scene for {name}.toml, which orr refuses")
         (OUT / f"{name}.toml").write_text("\n".join(texts), encoding="utf-8")
         print(f"{OUT / name}.toml: {len(texts)} scenes")
 
