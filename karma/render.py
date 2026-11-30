@@ -14,6 +14,8 @@ reference fails its checks:
 - expected: each `[[region]]` with an `expect` (linear Rec.709, a number for every channel or
   one per channel) holds it within the replicas' noise, or a small floor where they have
   almost none. The calibration scenes prove the settings below this way.
+Every pixel must be finite, and the replicas must differ. A reference that fails stays in
+`<name>.ref.partial/` and leaves the `<name>.ref/` before it as it was.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
 - a fixed number of samples in every pixel (`spp`), one indirect ray per bounce, no adaptive
@@ -160,7 +162,7 @@ def light_visibility(stage):
     for prim in stage.Traverse():
         if prim.IsA(UsdLux.BoundableLightBase):
             seen[prim.GetPath()] = False
-        elif prim.GetTypeName() in ("DomeLight", "DomeLight_1", "DistantLight"):
+        elif any(prim.IsA(t) for t in (UsdLux.DomeLight, UsdLux.DomeLight_1, UsdLux.DistantLight)):
             seen[prim.GetPath()] = True
     return seen
 
@@ -236,26 +238,59 @@ def set_chromaticities(path):
 
 
 def read_rgb(path):
-    image = oiio.ImageBuf(str(path))
-    pixels = image.get_pixels(oiio.FLOAT)
+    image = oiio.ImageInput.open(str(path))
+    if image is None:
+        fail(f"{path}: {oiio.geterror()}")
+    pixels = image.read_image(oiio.FLOAT)
+    image.close()
     if pixels is None or pixels.ndim != 3 or pixels.shape[2] < 3:
-        fail(f"{path}: {image.geterror() or 'no RGB'}")
+        fail(f"{path}: no RGB")
     return pixels[:, :, :3].astype(np.float64)
+
+
+def check_aovs(path):
+    """Fails unless husk wrote each AOV as a part of its own."""
+    image = oiio.ImageInput.open(str(path))
+    if image is None:
+        fail(f"{path}: {oiio.geterror()}")
+    parts = 1
+    while image.seek_subimage(parts, 0):
+        parts += 1
+    image.close()
+    if parts != len(AOVS):
+        fail(f"{path}: {parts} parts, not the {len(AOVS)} AOVs")
+
+
+def check_regions(manifest, extent):
+    """Fails on a region the checks can't measure, before anything renders."""
+    for region in manifest.get("region", []):
+        x0, y0, x1, y1 = region["rect"]
+        if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
+            fail(f"{manifest['scene']['id']} region {region['name']}: rect {region['rect']} is "
+                 f"not inside {extent}")
+        if np.size(region.get("expect", 0)) not in (1, 3):
+            fail(f"{manifest['scene']['id']} region {region['name']}: expect is not 1 or 3 values")
 
 
 def mean_and_noise(images, y0, y1, x0, x1):
     """The replicas' pooled mean over rows y0..y1 and columns x0..x1, per channel, and its
-    noise: the spread of the replicas' own means over √(replicas)."""
-    means = np.array([im[y0:y1, x0:x1].mean(axis=(0, 1)) for im in images])
-    return means.mean(axis=0), means.std(axis=0, ddof=1) / np.sqrt(len(images))
+    noise: each pixel's variance across the replicas, as Karma's pixels are independent, over
+    every sample of the mean."""
+    block = np.stack([im[y0:y1, x0:x1] for im in images])
+    n = block.shape[0] * block.shape[1] * block.shape[2]
+    return block.mean(axis=(0, 1, 2)), np.sqrt(block.var(axis=0, ddof=1).mean(axis=(0, 1)) / n)
 
 
 def check(images, regions):
     """The reference's checks, as the module's doc states them."""
     finite = all(np.isfinite(im).all() for im in images)
-    distinct = all(not np.array_equal(images[0], im) for im in images[1:])
-    height, width, _ = images[0].shape
+    distinct = all(not np.array_equal(a, b, equal_nan=True)
+                   for i, a in enumerate(images) for b in images[i + 1:])
     floor = DARK * float(np.mean([im.mean(axis=(0, 1)) @ LUMINANCE for im in images]))
+    if not finite or not floor > 0.0:
+        return {"passed": False, "finite": finite, "distinct": distinct, "black": finite,
+                "regions": []}
+    height, width, _ = images[0].shape
 
     shares = []
     for y in range(0, height, TILE):
@@ -285,7 +320,7 @@ def check(images, regions):
 
     converged = noise_rms <= NOISE_RMS and noise_max <= NOISE_MAX
     return {
-        "passed": finite and distinct and converged and all(r["passed"] for r in results),
+        "passed": distinct and converged and all(r["passed"] for r in results),
         "finite": finite,
         "distinct": distinct,
         "converged": converged,
@@ -306,11 +341,12 @@ def render(manifest_path, husk, provenance):
     if replicas < 2:
         fail(f"{scene_id}: {replicas} replicas; the convergence check compares at least 2")
 
+    check_regions(manifest, extent)
     stage = Usd.Stage.Open(str(scene))
     camera = scene_camera(stage, extent)
     seen = light_visibility(stage)
 
-    # Rendered beside the reference it replaces, which stays until this one is whole.
+    # Rendered beside the reference it replaces, which stays until this one passes.
     done = manifest_path.parent / f"{manifest_path.stem}.ref"
     out = done.with_name(done.name + ".partial")
     shutil.rmtree(out, ignore_errors=True)
@@ -331,6 +367,8 @@ def render(manifest_path, husk, provenance):
         subprocess.run(command, check=True, cwd=out)
         seconds.append(time.monotonic() - start)
         set_chromaticities(out / f"{k}.exr")
+        if k == 0:
+            check_aovs(out / "aovs.exr")
         print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
 
     sidecar = {
@@ -351,17 +389,16 @@ def render(manifest_path, husk, provenance):
         "chromaticities": REC709,
     } | provenance
     images = [read_rgb(out / f) for f in sidecar["replicas"]]
-    sidecar["checks"] = check(images, manifest.get("region", []))
+    checks = sidecar["checks"] = check(images, manifest.get("region", []))
     (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    if not checks["passed"]:
+        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
+        return False
     shutil.rmtree(done, ignore_errors=True)
     os.replace(out, done)
-    checks = sidecar["checks"]
-    print(f"{scene_id}: {'passed' if checks['passed'] else 'FAILED'}, noise {checks['noise_rms']:.2%}"
-          f" rms, {checks['noise_max']:.2%} worst tile")
-    for r in checks["regions"]:
-        if not r["passed"]:
-            print(f"  {r['name']}: mean {r['mean']}, expect {r['expect']}, allowed {r['allowed']}")
-    return checks["passed"]
+    print(f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
+          "the worst tile")
+    return True
 
 
 def main():
