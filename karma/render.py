@@ -342,11 +342,19 @@ def light_overrides(stage):
             "inputs:karma:light:renderlightgeo": (Sdf.ValueTypeNames.Bool, seen)}
         sphere = UsdLux.SphereLight(prim)
         if sphere and sphere.GetTreatAsPointAttr().Get():
-            if (sphere.GetRadiusAttr().ValueMightBeTimeVarying()
-                    or UsdLux.LightAPI(prim).GetIntensityAttr().ValueMightBeTimeVarying()
-                    or UsdGeom.Xformable(prim).TransformMightBeTimeVarying()):
-                fail(f"{prim.GetPath()}: a point light whose size or intensity varies in time")
-            if UsdLux.LightAPI(prim).GetNormalizeAttr().Get():
+            light = UsdLux.LightAPI(prim)
+            values = [sphere.GetRadiusAttr(), sphere.GetTreatAsPointAttr(),
+                      light.GetIntensityAttr(), light.GetNormalizeAttr()]
+            ancestors, up = [], prim
+            while not up.IsPseudoRoot():
+                ancestors.append(up)
+                up = up.GetParent()
+            if (any(v.GetNumTimeSamples() for v in values)
+                    or any(UsdGeom.Xformable(a).TransformMightBeTimeVarying()
+                           for a in ancestors if a.IsA(UsdGeom.Xformable))):
+                fail(f"{prim.GetPath()}: a point light whose values or transform vary in time, "
+                     "which the script reads at one time")
+            if light.GetNormalizeAttr().Get():
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
             world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
             scales = [world.TransformDir(axis).GetLength()
@@ -356,7 +364,7 @@ def light_overrides(stage):
             radius = sphere.GetRadiusAttr().Get() * scales[0]
             if not radius > 0.0:
                 fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
-            intensity = UsdLux.LightAPI(prim).GetIntensityAttr().Get()
+            intensity = light.GetIntensityAttr().Get()
             attrs["inputs:intensity"] = (Sdf.ValueTypeNames.Float,
                                          float(intensity * math.pi * radius**2))
     return overrides
@@ -447,6 +455,7 @@ def set_chromaticities(path, colors):
             fail(f"{path} part {part}: {image.geterror()}")
         images.append(image)
     names = [image.spec().getattribute("oiio:subimagename") for image in images]
+    # husk leaves a file's only part unnamed.
     if images[0].nsubimages != parts or (parts > 1 and names != list(colors)):
         fail(f"{path}: parts {names} of {images[0].nsubimages}, not {list(colors)}")
     specs = []
