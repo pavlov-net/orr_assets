@@ -1,6 +1,7 @@
-"""Writes the Karma calibration scenes in scenes/calibration/: each .usda, its .toml manifest and
-the dome's texture, from the same numbers, so a manifest's closed-form `expect` values can't
-drift from the scene they describe. Its output is committed; run it again after editing it.
+"""Writes the Karma calibration scenes in scenes/calibration/: each .usda, with its test data in
+the layer header, and the dome's texture, from the same numbers, so a region's closed-form
+`expect` can't drift from the scene it describes. Its output is committed; run it again after
+editing it.
 
     python tools/make_calibration.py
 
@@ -25,6 +26,7 @@ are [x0, y0, x1, y1], top-left origin, half-open.
 
 import hashlib
 import math
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -38,7 +40,6 @@ APERTURE = 20.0
 ALBEDO = (0.8, 0.5, 0.2)
 SPP = 1024
 REPLICAS = 2
-EV100 = 2
 
 
 def f32(x):
@@ -107,12 +108,45 @@ LOOKS = f"""    def Scope "Looks"
 """
 
 
-def stage(body):
-    return f"""#usda 1.0
+def header(scene_id, doc, regions):
+    """The layer header: its metadata, with the test data under customLayerData's `orr`."""
+    assert '"' not in doc and "\\" not in doc
+    assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", r[0]) for r in regions)
+    lines = [
+        "    customLayerData = {",
+        "        dictionary orr = {",
+        f'            string id = "{scene_id}"',
+        '            string[] tags = ["calibration"]',
+        f"            int[] extent = [{EXTENT}, {EXTENT}]",
+        "            dictionary karma = {",
+        f"                int spp = {SPP}",
+        f"                int replicas = {REPLICAS}",
+        "            }",
+        "            dictionary regions = {",
+    ]
+    for region_name, rect, expect in regions:
+        lines += [
+            f"                dictionary {region_name} = {{",
+            f"                    int[] rect = [{', '.join(str(r) for r in rect)}]",
+            f"                    double[] expect = [{', '.join(repr(e) for e in color(expect))}]",
+            "                }",
+        ]
+    lines += [
+        "            }",
+        "        }",
+        "    }",
+        '    defaultPrim = "World"',
+        f'    doc = "{doc} Written by tools/make_calibration.py."',
+        "    metersPerUnit = 1",
+        '    upAxis = "Y"',
+    ]
+    return "\n".join(lines)
+
+
+def write(name, scene_id, doc, body, regions):
+    usda = f"""#usda 1.0
 (
-    defaultPrim = "World"
-    metersPerUnit = 1
-    upAxis = "Y"
+{header(scene_id, doc, regions)}
 )
 
 def Xform "World"
@@ -120,40 +154,7 @@ def Xform "World"
 {body}
 {LOOKS}}}
 """
-
-
-def manifest(scene_id, name, regions):
-    lines = [
-        "# Written by tools/make_calibration.py; edit that and run it again.",
-        "",
-        "[scene]",
-        f'id = "{scene_id}"',
-        f'usd = "{name}.usda"',
-        'tags = ["calibration"]',
-        "",
-        "[render]",
-        f"extent = [{EXTENT}, {EXTENT}]",
-        f"exposure = {{ manual_ev100 = {EV100} }}",
-        "",
-        "[[oracle]]",
-        'kind = "karma-cpu"',
-        f"spp = {SPP}",
-        f"replicas = {REPLICAS}",
-    ]
-    for region_name, rect, expect in regions:
-        lines += [
-            "",
-            "[[region]]",
-            f'name = "{region_name}"',
-            f"rect = [{', '.join(str(r) for r in rect)}]",
-            f"expect = [{', '.join(repr(e) for e in color(expect))}]",
-        ]
-    return "\n".join(lines) + "\n"
-
-
-def write(name, usda, toml):
     (OUT / f"{name}.usda").write_text(usda, newline="\n")
-    (OUT / f"{name}.toml").write_text(toml, newline="\n")
 
 
 def scaled(k):
@@ -195,7 +196,10 @@ def sun():
         ("past_edge", (edge_column + 1, rows[0], edge_column + 2, rows[1]), scaled(radiance)),
         ("lit", (edge_column + 8, rows[0], EXTENT - 4, rows[1]), scaled(radiance)),
     ]
-    write("sun", stage(body), manifest("C01", "sun", regions))
+    write("sun", "C01",
+          "Calibration: a Lambert plane under a 5-degree sun, its edge a quarter of the way "
+          "into a pixel column.",
+          body, regions)
 
 
 def rect_irradiance(radiance, x1, x2, z1, z2, d):
@@ -263,7 +267,9 @@ def rect():
         ("off_light", (50, 8, 56, 14)),
     ]:
         regions.append((region_name, r, region_mean(r)))
-    write("rect", stage(body), manifest("C02", "rect", regions))
+    write("rect", "C02",
+          "Calibration: a Lambert plane under a rect light, seen through the light.",
+          body, regions)
 
 
 DOME_W, DOME_H = 512, 256
@@ -433,7 +439,10 @@ def dome():
         ("sun_disc", (19, 15, 22, 18), disc),
     ]
     regions = [(n, r, f(r)) for n, r, f in regions] + [("floor", (8, 40, 56, 60), floor)]
-    write("dome", stage(body), manifest("C03", "dome", regions))
+    write("dome", "C03",
+          "Calibration: a latlong dome of 8 x 4 constant blocks and a sun over a Lambert "
+          "plane.",
+          body, regions)
 
 
 if __name__ == "__main__":

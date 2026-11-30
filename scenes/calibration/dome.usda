@@ -1,6 +1,36 @@
 #usda 1.0
 (
+    customLayerData = {
+        dictionary orr = {
+            string id = "C03"
+            string[] tags = ["calibration"]
+            int[] extent = [64, 64]
+            dictionary karma = {
+                int spp = 1024
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary sky_left = {
+                    int[] rect = [4, 4, 12, 26]
+                    double[] expect = [2.0, 1.0, 1.0]
+                }
+                dictionary sky_right = {
+                    int[] rect = [38, 6, 58, 26]
+                    double[] expect = [0.25, 1.0, 1.0]
+                }
+                dictionary sun_disc = {
+                    int[] rect = [19, 15, 22, 18]
+                    double[] expect = [52.0, 51.0, 51.0]
+                }
+                dictionary floor = {
+                    int[] rect = [8, 40, 56, 60]
+                    double[] expect = [1.026027, 0.4537668, 0.2315067]
+                }
+            }
+        }
+    }
     defaultPrim = "World"
+    doc = "Calibration: a latlong dome of 8 x 4 constant blocks and a sun over a Lambert plane. Written by tools/make_calibration.py."
     metersPerUnit = 1
     upAxis = "Y"
 )

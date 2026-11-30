@@ -1,21 +1,36 @@
 """Renders and checks the Karma CPU references of scenes. Run it with the hython of Houdini 22
 or later, which brings husk, pxr, OpenImageIO and numpy:
 
-    hython karma/render.py scenes/calibration/sun.toml [more manifests ...]
+    hython karma/render.py scenes/calibration/sun.usda [more scenes ...]
+    hython karma/render.py --stale scenes/calibration/*.usda
 
-For each manifest it writes `<name>.ref/` beside it: `0.exr`, `1.exr`, ... (one replica per
-`replicas` of the manifest's `karma-cpu` oracle, each from its own seed), `aovs.exr` (replica
-0's albedo, normal and depth), `<k>.usda` (the layer husk rendered replica k from) and
-`sidecar.json` (what was rendered, how, by what, and what the checks found). It exits 1 if any
-reference fails its checks:
+A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
+`id`, `tags`, `extent` [width, height], either `karma` (`spp`, and `replicas`, at least 2) or
+`furnace` (a radiance every pixel reads, which needs no Karma reference, so the script skips
+it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
+[x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
+or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
+camera.
+
+For each scene it writes `<name>.ref/` beside it: `0.exr`, `1.exr`, ... (one replica per
+`replicas`, each from its own seed), `aovs.exr` (replica 0's albedo, normal and depth),
+`<k>.usda` (the layer husk rendered replica k from) and `sidecar.json` (what was rendered, how,
+by what, and what the checks found). Its `render_key` hashes what the pixels depend on: the
+scene without its test data, every file it reads, the layer husk reads with the settings
+below, husk's flags and Karma's version. Editing its id, tags, regions or gates, or the layer's
+`doc`, leaves the key as it was. `--stale` lists the scenes whose reference is missing a file, has
+another key, or was checked against other regions or criteria, and renders nothing.
+
+Rendering exits 1 if any reference fails its checks:
 - converged: the replicas agree within the noise a reference may have (`NOISE_RMS` across
   16-pixel tiles, `NOISE_MAX` in any one), so a comparison against it measures the scene and
   not Karma's noise;
-- expected: each `[[region]]` with an `expect` (linear Rec.709, a number for every channel or
-  one per channel) holds it within the replicas' noise, or a small floor where they have
-  almost none. The calibration scenes prove the settings below this way.
-Every pixel must be finite, the image must not be black, and the replicas must differ. A reference that fails stays in
-`<name>.ref.partial/` and leaves the `<name>.ref/` before it as it was.
+- expected: each region's `expect` (linear Rec.709, `[v]` for every channel alike or
+  `[r, g, b]`) holds within the replicas' noise, or a small floor where they have almost
+  none. The calibration scenes prove the settings below this way.
+Every pixel must be finite, the image must not be black, and the replicas must differ. A
+reference that fails stays in `<name>.ref.partial/` and leaves the `<name>.ref/` before it as
+it was.
 
 The settings make Karma render what orr's reference mode does, with nothing that biases it:
 - a fixed number of samples in every pixel (`spp`), one indirect ray per bounce, no adaptive
@@ -41,14 +56,14 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import time
-import tomllib
 from pathlib import Path
 
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdUtils
 
 REPO = Path(__file__).resolve().parent.parent
 RENDERER = "BRAY_HdKarma"
@@ -70,6 +85,8 @@ DARK = 0.05
 # The share an expect may miss by where the replicas' noise is smaller still.
 EXPECT_FLOOR = 1e-3
 EXPECT_SIGMAS = 4.0
+CRITERIA = {"tile": TILE, "noise_rms": NOISE_RMS, "noise_max": NOISE_MAX, "dark": DARK,
+            "expect_floor": EXPECT_FLOOR, "expect_sigmas": EXPECT_SIGMAS}
 
 # Attributes on the RenderSettings prim. The karma:object ones are fallbacks every prim takes
 # where it states none, and scenes state none.
@@ -96,6 +113,9 @@ SETTINGS = {
 # light path Karma images, as its own beauty is; the AOVs take the sources Karma's render
 # settings LOP gives its albedo, normal and camera-space depth.
 BEAUTY = ("C", "C.*[LO]", "lpe", "color4f", "color4f")
+# husk's flags but the seed, the layer and its log.
+HUSK_FLAGS = ["--renderer", RENDERER, "--settings", "/Render/Settings", "--headlight", "none",
+              "--ocio", "0"]
 AOVS = [
     ("albedo", "CDA", "lpe", "color3f", "color3f"),
     ("N", "ray:hitN", "raw", "normal3f", "float3"),
@@ -132,11 +152,111 @@ def check_rendering_space():
     return config.getName()
 
 
-def karma_oracle(manifest):
-    oracles = [o for o in manifest.get("oracle", []) if o.get("kind") == "karma-cpu"]
-    if len(oracles) != 1:
-        fail(f"{manifest['scene']['id']}: {len(oracles)} karma-cpu oracles, not 1")
-    return oracles[0]
+def ints(value, n):
+    """`value` as a list of `n` ints, or None."""
+    try:
+        values = list(value)
+    except TypeError:
+        return None
+    if len(values) != n or not all(type(v) is int for v in values):
+        return None
+    return values
+
+
+def read_header(path):
+    """The scene's test data, checked so that nothing fails on it after rendering starts."""
+    layer = Sdf.Layer.FindOrOpen(str(path))
+    if layer is None:
+        fail(f"{path}: not a USD layer")
+    header = layer.customLayerData.get("orr")
+    if not isinstance(header, dict):
+        fail(f"{path}: no customLayerData orr dictionary")
+    scene_id = header.get("id")
+    if not isinstance(scene_id, str) or not scene_id:
+        fail(f"{path}: no id")
+    extent = ints(header.get("extent"), 2)
+    if extent is None or min(extent) < 1:
+        fail(f"{scene_id}: extent is not 2 positive integers")
+    karma = header.get("karma")
+    if ("furnace" in header) == (karma is not None):
+        fail(f"{scene_id}: needs one of karma and furnace")
+    furnace = header.get("furnace", 1.0)
+    if type(furnace) not in (int, float) or not np.isfinite(furnace):
+        fail(f"{scene_id}: furnace is not a number")
+    if karma is not None:
+        if not isinstance(karma, dict):
+            fail(f"{scene_id}: karma is not a dictionary")
+        spp, replicas = karma.get("spp"), karma.get("replicas")
+        if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
+            fail(f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the convergence check "
+                 "compares at least 2")
+    regions = []
+    if not isinstance(header.get("regions", {}), dict):
+        fail(f"{scene_id}: regions is not a dictionary")
+    for name, region in sorted(header.get("regions", {}).items()):
+        what = f"{scene_id} region {name}"
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            fail(f"{what}: the name is not an identifier")
+        if not isinstance(region, dict):
+            fail(f"{what}: not a dictionary")
+        rect = ints(region.get("rect"), 4)
+        if rect is None:
+            fail(f"{what}: rect is not 4 integers")
+        x0, y0, x1, y1 = rect
+        if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
+            fail(f"{what}: rect {rect} is not inside {extent}")
+        try:
+            values = list(region["expect"])
+        except (KeyError, TypeError):
+            values = []
+        if len(values) not in (1, 3) or not all(
+                type(v) in (int, float) and np.isfinite(v) for v in values):
+            fail(f"{what}: expect is not 1 or 3 finite numbers")
+        expect = [float(v) for v in values]
+        regions.append({"name": name, "rect": rect, "expect": expect})
+    return {"id": scene_id, "extent": extent, "karma": karma, "regions": regions}
+
+
+def seeds(replicas):
+    return list(range(replicas))
+
+
+def outputs(k):
+    """Replica k's products: its beauty, and the AOVs with replica 0's."""
+    return {f"{k}.exr": [BEAUTY]} | ({"aovs.exr": AOVS} if k == 0 else {})
+
+
+def render_key(path, header, camera, seen, karma_version):
+    """What a reference's pixels depend on, hashed: see the module's doc."""
+    copy = Sdf.Layer.CreateAnonymous(".usda")
+    copy.TransferContent(Sdf.Layer.FindOrOpen(str(path)))
+    data = dict(copy.customLayerData)
+    data.pop("orr", None)
+    copy.customLayerData = data
+    copy.documentation = ""
+    key = hashlib.sha256(copy.ExportToString().encode())
+    # Replica 0's layer holds the settings, the render vars and the lights' visibility.
+    settings = settings_layer(reference_dir(path) / "0.usda", path, camera, header["extent"],
+                              header["karma"]["spp"], outputs(0), seen)
+    key.update(settings.ExportToString().encode())
+    inputs = {"seeds": seeds(header["karma"]["replicas"]), "husk": HUSK_FLAGS,
+              "karma_version": karma_version}
+    key.update(json.dumps(inputs, sort_keys=True).encode())
+    layers, assets, unresolved = UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(path)))
+    if unresolved:
+        fail(f"{path}: unresolved {list(unresolved)}")
+    files = {}
+    for file in [layer.realPath for layer in layers] + list(assets):
+        file = os.path.realpath(file)
+        files[os.path.normcase(file)] = Path(file)
+    files.pop(os.path.normcase(os.path.realpath(path)), None)
+    for file in sorted(files.values()):
+        try:
+            name = os.path.relpath(file, path.parent).replace(os.sep, "/")
+        except ValueError:  # on another drive
+            name = str(file)
+        key.update(f"\n{name} {sha256(file)}".encode())
+    return key.hexdigest()
 
 
 def scene_camera(stage, extent):
@@ -196,8 +316,9 @@ def add_product(product, vars_scope, product_name, render_vars):
 
 def settings_layer(path, scene, camera, extent, spp, outputs, seen):
     """The layer husk renders: the scene as a sublayer, its render settings, and the lights'
-    camera visibility. `outputs` maps each product's file name to its render vars."""
-    layer = Sdf.Layer.CreateNew(str(path))
+    camera visibility, for husk to read from `path`. `outputs` maps each product's file name to
+    its render vars."""
+    layer = Sdf.Layer.CreateAnonymous(".usda")
     layer.subLayerPaths.append(os.path.relpath(scene, path.parent).replace(os.sep, "/"))
     render = Sdf.PrimSpec(layer, "Render", Sdf.SpecifierDef, "Scope")
     settings = Sdf.PrimSpec(render, "Settings", Sdf.SpecifierDef, "RenderSettings")
@@ -220,7 +341,7 @@ def settings_layer(path, scene, camera, extent, spp, outputs, seen):
         spec.specifier = Sdf.SpecifierOver
         Sdf.AttributeSpec(spec, "inputs:karma:light:renderlightgeo",
                           Sdf.ValueTypeNames.Bool).default = visible
-    layer.Save()
+    return layer
 
 
 def set_chromaticities(path):
@@ -264,25 +385,6 @@ def check_aovs(path):
         fail(f"{path}: {parts} parts, not the {len(AOVS)} AOVs")
 
 
-def check_regions(manifest, extent):
-    """Fails on a region the checks can't measure, before anything renders."""
-    for region in manifest.get("region", []):
-        what = f"{manifest['scene']['id']} region {region.get('name')}"
-        rect = region.get("rect")
-        if not (isinstance(rect, list) and len(rect) == 4
-                and all(type(v) is int for v in rect)):
-            fail(f"{what}: rect is not 4 integers")
-        x0, y0, x1, y1 = rect
-        if not (0 <= x0 < x1 <= extent[0] and 0 <= y0 < y1 <= extent[1]):
-            fail(f"{what}: rect {rect} is not inside {extent}")
-        if "expect" in region:
-            expect = region["expect"]
-            values = expect if isinstance(expect, list) else [expect]
-            if len(values) not in (1, 3) or not all(
-                    type(v) in (int, float) and np.isfinite(v) for v in values):
-                fail(f"{what}: expect is not 1 or 3 finite numbers")
-
-
 def mean_and_noise(images, y0, y1, x0, x1):
     """The replicas' pooled mean over rows y0..y1 and columns x0..x1, per channel, and its
     noise: each pixel's variance across the replicas, as Karma's pixels are independent, over
@@ -314,8 +416,6 @@ def check(images, regions):
 
     results = []
     for region in regions:
-        if "expect" not in region:
-            continue
         x0, y0, x1, y1 = region["rect"]
         expect = np.broadcast_to(np.asarray(region["expect"], dtype=np.float64), (3,))
         mean, noise = mean_and_noise(images, y0, y1, x0, x1)
@@ -343,39 +443,60 @@ def check(images, regions):
     }
 
 
-def render(manifest_path, husk, provenance):
-    manifest_path = manifest_path.resolve()
-    manifest = tomllib.loads(manifest_path.read_text())
-    scene_id = manifest["scene"]["id"]
-    scene = manifest_path.parent / manifest["scene"]["usd"]
-    extent = manifest["render"]["extent"]
-    oracle = karma_oracle(manifest)
-    spp, replicas = oracle["spp"], oracle["replicas"]
-    if replicas < 2:
-        fail(f"{scene_id}: {replicas} replicas; the convergence check compares at least 2")
+def reference_dir(scene):
+    return scene.parent / f"{scene.stem}.ref"
 
-    check_regions(manifest, extent)
+
+def prepare(scene, karma_version):
+    """The scene's header, camera, lights seen by the camera and render key."""
+    header = read_header(scene)
+    if header["karma"] is None:
+        return header, None, None, None
     stage = Usd.Stage.Open(str(scene))
-    camera = scene_camera(stage, extent)
+    camera = scene_camera(stage, header["extent"])
     seen = light_visibility(stage)
+    return header, camera, seen, render_key(scene, header, camera, seen, karma_version)
+
+
+def stale(scene, karma_version):
+    """Whether the scene's Karma reference is missing a file, made from other inputs, or
+    checked against other regions or criteria."""
+    header, _, _, key = prepare(scene, karma_version)
+    if key is None:
+        return False
+    try:
+        sidecar = json.loads((reference_dir(scene) / "sidecar.json").read_text())
+    except (OSError, ValueError):
+        return True
+    try:
+        files = [*sidecar["replicas"], sidecar["aovs"]["file"]]
+        present = all((reference_dir(scene) / f).is_file() for f in files)
+    except (KeyError, TypeError):
+        return True
+    return (not present or sidecar.get("render_key") != key
+            or sidecar.get("regions") != header["regions"] or sidecar.get("criteria") != CRITERIA)
+
+
+def render(scene, husk, provenance):
+    header, camera, seen, key = prepare(scene, provenance["karma_version"])
+    scene_id, extent = header["id"], header["extent"]
+    if key is None:
+        print(f"{scene_id}: a furnace scene, which has no Karma reference")
+        return True
+    spp, replicas = header["karma"]["spp"], header["karma"]["replicas"]
 
     # Rendered beside the reference it replaces, which stays until this one passes.
-    done = manifest_path.parent / f"{manifest_path.stem}.ref"
+    done = reference_dir(scene)
     out = done.with_name(done.name + ".partial")
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
 
-    seeds = list(range(replicas))
     seconds = []
-    for k, seed in enumerate(seeds):
-        outputs = {f"{k}.exr": [BEAUTY]}
-        if k == 0:
-            outputs["aovs.exr"] = AOVS
+    for k, seed in enumerate(seeds(replicas)):
         layer = out / f"{k}.usda"
-        settings_layer(layer, scene, camera, extent, spp, outputs, seen)
-        command = [str(husk), "--renderer", RENDERER, "--settings", "/Render/Settings",
-                   "--lock-random", str(seed), "--headlight", "none", "--ocio", "0",
-                   "--no-mplay", "--verbose", "1", str(layer)]
+        settings_layer(layer, scene, camera, extent, spp, outputs(k), seen).Export(str(layer))
+        command = [str(husk), *HUSK_FLAGS, "--lock-random", str(seed), "--no-mplay",
+                   "--verbose", "1", str(layer)]
         start = time.monotonic()
         subprocess.run(command, check=True, cwd=out)
         seconds.append(time.monotonic() - start)
@@ -386,13 +507,14 @@ def render(manifest_path, husk, provenance):
 
     sidecar = {
         "scene": scene_id,
-        "oracle": "karma-cpu",
+        "oracle": "karma",
         "renderer": RENDERER,
-        "usd_sha256": sha256(scene),
-        "manifest_sha256": sha256(manifest_path),
+        "render_key": key,
+        "regions": header["regions"],
+        "criteria": CRITERIA,
         "extent": extent,
         "spp": spp,
-        "seeds": seeds,
+        "seeds": seeds(replicas),
         "render_seconds": seconds,
         "replicas": [f"{k}.exr" for k in range(replicas)],
         "aovs": {"file": "aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
@@ -402,7 +524,7 @@ def render(manifest_path, husk, provenance):
         "chromaticities": REC709,
     } | provenance
     images = [read_rgb(out / f) for f in sidecar["replicas"]]
-    checks = sidecar["checks"] = check(images, manifest.get("region", []))
+    checks = sidecar["checks"] = check(images, header["regions"])
     (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
     if not checks["passed"]:
         print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
@@ -421,14 +543,22 @@ def render(manifest_path, husk, provenance):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("manifests", nargs="+", type=Path)
+    parser.add_argument("--stale", action="store_true",
+                        help="list the scenes whose reference needs rendering, and render none")
+    parser.add_argument("scenes", nargs="+", type=Path)
     args = parser.parse_args()
+    scenes = [scene.resolve() for scene in args.scenes]
     husk = husk_path()
     # husk exits with status 1 after printing its version.
     result = subprocess.run([str(husk), "--version"], capture_output=True, text=True)
     version = result.stdout.strip()
     if " version " not in version:
         fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
+    if args.stale:
+        for scene in scenes:
+            if stale(scene, version):
+                print(scene)
+        return
     provenance = {
         "karma_version": version,
         "ocio_config": check_rendering_space(),
@@ -437,7 +567,9 @@ def main():
         # Whether the script differs from that commit, which then doesn't name what made this.
         "script_dirty": bool(git("status", "--porcelain", "--", "karma")),
     }
-    passed = [render(manifest, husk, provenance) for manifest in args.manifests]
+    for scene in scenes:  # so that a bad header fails before anything renders
+        read_header(scene)
+    passed = [render(scene, husk, provenance) for scene in scenes]
     sys.exit(0 if all(passed) else 1)
 
 

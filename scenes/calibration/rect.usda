@@ -1,6 +1,32 @@
 #usda 1.0
 (
+    customLayerData = {
+        dictionary orr = {
+            string id = "C02"
+            string[] tags = ["calibration"]
+            int[] extent = [64, 64]
+            dictionary karma = {
+                int spp = 1024
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary under_center = {
+                    int[] rect = [30, 30, 34, 34]
+                    double[] expect = [1.035206, 0.6470037, 0.2588015]
+                }
+                dictionary under_corner = {
+                    int[] rect = [36, 33, 40, 37]
+                    double[] expect = [0.7447974, 0.4654984, 0.1861993]
+                }
+                dictionary off_light = {
+                    int[] rect = [50, 8, 56, 14]
+                    double[] expect = [0.03345416, 0.02090885, 0.00836354]
+                }
+            }
+        }
+    }
     defaultPrim = "World"
+    doc = "Calibration: a Lambert plane under a rect light, seen through the light. Written by tools/make_calibration.py."
     metersPerUnit = 1
     upAxis = "Y"
 )
