@@ -26,7 +26,10 @@
         }
     }
     defaultPrim = "World"
-    doc = "Calibration: a Lambert plane under a rect light, seen through the light. Written by tools/make_calibration.py."
+    doc = """Calibration C02: a Lambert plane under a rect light, seen through the light. It proves the rect light's units (nits, from one side) and that the camera does not see the light.
+The camera, 2.5 m above the plane, looks straight down with a 90-degree square view, so pixel (u, v) sees world x = 2.5 (2u/64 - 1) and z = 2.5 (2v/64 - 1) (image up is world -z). The 1 x 0.5 m RectLight, 1 m above the plane and facing down, has radiance L = 10 with normalize = 0.
+A point of the plane d = 1 m under the light, with the light's corners at offsets x1..x2 and z1..z2 from it, has irradiance E = L/2 [F(x2, z2) - F(x1, z2) - F(x2, z1) + F(x1, z1)], where F(a, b) = A/√(1 + A²) atan(B/√(1 + A²)) + B/√(1 + B²) atan(A/√(1 + B²)) with A = a/d and B = b/d (the corner form factor of a parallel rectangle).
+Each region's expect is ρ E / π, with ρ = (0.8, 0.5, 0.2), averaged over an 8 x 8 grid in each of its pixels, as the box filter averages each pixel's footprint."""
     metersPerUnit = 1
     upAxis = "Y"
 )

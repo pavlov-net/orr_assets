@@ -30,7 +30,10 @@
         }
     }
     defaultPrim = "World"
-    doc = "Calibration: a Lambert plane under a 5-degree sun, its edge a quarter of the way into a pixel column. Written by tools/make_calibration.py."
+    doc = """Calibration C01: a Lambert plane under a 5-degree sun, its edge a quarter of the way into a pixel column. It proves the distant light's units and the 1-pixel box pixel filter.
+The camera, 1 m above the plane, looks straight down with a 90-degree square view (focal length 10, aperture 20), so pixel column u spans world x from 2u/64 - 1 to 2(u + 1)/64 - 1. The plane's edge, at x = 2(32 + 0.25)/64 - 1, covers three quarters of column 32.
+The sun shines straight down with normalize = 0, so its illuminance is E = L π sin²(θmax), θmax = 2.5 degrees. Its intensity L = 525.5825 (1/sin²(2.5°) as a float) makes E = π lux, and the plane, of albedo ρ = (0.8, 0.5, 0.2), reflects ρ E / π = ρ nits. So lit and past_edge expect ρ, edge_column 0.75 ρ, and beside_edge, off the plane, 0.
+The angle is 5 degrees, not the sun's 0.53, because Karma takes a distant light's cone in single precision, which dims a 0.53-degree disc by 0.25%."""
     metersPerUnit = 1
     upAxis = "Y"
 )

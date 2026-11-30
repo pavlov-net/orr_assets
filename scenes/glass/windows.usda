@@ -1,0 +1,374 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S11"
+            string[] tags = ["quick", "glass"]
+            int[] extent = [256, 256]
+            dictionary karma = {
+                int spp = 16384
+                int replicas = 2
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S11: windows before colored blocks: a smooth thin-walled pane, a frosted one, a 5 cm solid slab and two overlapping panes of 50% presence, under a rect light."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.5
+        float horizontalAperture = 0.42
+        float verticalAperture = 0.42
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9952746, -0.09709996, 0), (0, 0.09709996, 0.9952746, 0), (0, 0.8, 3.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.5, 0.5, 0.5)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Wall"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Wall/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.7, 0.7, 0.7)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Red"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Red/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.7, 0.1, 0.1)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Yellow"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Yellow/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.7, 0.6, 0.1)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Green"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Green/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.1, 0.6, 0.15)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Blue/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.1, 0.2, 0.7)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Ideal"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Ideal/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Frosted"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Frosted/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0.3
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Slab"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Slab/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Presence"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Presence/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:geometry_opacity = 0.5
+                float inputs:specular_roughness = 0.3
+                token outputs:out
+            }
+        }
+    }
+
+    def RectLight "Key"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 10
+        float inputs:height = 1
+        bool inputs:normalize = 0
+        float inputs:width = 3
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 2.6, -1.2, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def DomeLight "Fill"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.1
+        token inputs:texture:format = "latlong"
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-6, 0, -7), (6, 0, 5)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [
+            (-6, 0, 5), (6, 0, 5), (6, 0, -7), (-6, 0, -7)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Wall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-6, 0, -2), (6, 3, -2)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Wall>
+        point3f[] points = [
+            (-6, 0, -2), (6, 0, -2), (6, 3, -2), (-6, 3, -2)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "BlockRed" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-1.850312, 0.001, -1.490545), (-1.149688, 0.501, -0.9094554)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23]
+        rel material:binding = </World/Looks/Red>
+        point3f[] points = [
+            (-1.713504, 0.501, -0.9094554), (-1.149688, 0.501, -1.114668), (-1.286496, 0.501, -1.490545), (-1.850312, 0.501, -1.285332),
+            (-1.286496, 0.001, -1.490545), (-1.149688, 0.001, -1.114668), (-1.713504, 0.001, -0.9094554), (-1.850312, 0.001, -1.285332),
+            (-1.286496, 0.001, -1.490545), (-1.286496, 0.501, -1.490545), (-1.149688, 0.501, -1.114668), (-1.149688, 0.001, -1.114668),
+            (-1.850312, 0.001, -1.285332), (-1.713504, 0.001, -0.9094554), (-1.713504, 0.501, -0.9094554), (-1.850312, 0.501, -1.285332),
+            (-1.713504, 0.001, -0.9094554), (-1.149688, 0.001, -1.114668), (-1.149688, 0.501, -1.114668), (-1.713504, 0.501, -0.9094554),
+            (-1.850312, 0.001, -1.285332), (-1.850312, 0.501, -1.285332), (-1.286496, 0.501, -1.490545), (-1.286496, 0.001, -1.490545)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "BlockYellow" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.8503118, 0.001, -1.490545), (-0.1496882, 0.501, -0.9094554)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23]
+        rel material:binding = </World/Looks/Yellow>
+        point3f[] points = [
+            (-0.7135038, 0.501, -0.9094554), (-0.1496882, 0.501, -1.114668), (-0.2864962, 0.501, -1.490545), (-0.8503118, 0.501, -1.285332),
+            (-0.2864962, 0.001, -1.490545), (-0.1496882, 0.001, -1.114668), (-0.7135038, 0.001, -0.9094554), (-0.8503118, 0.001, -1.285332),
+            (-0.2864962, 0.001, -1.490545), (-0.2864962, 0.501, -1.490545), (-0.1496882, 0.501, -1.114668), (-0.1496882, 0.001, -1.114668),
+            (-0.8503118, 0.001, -1.285332), (-0.7135038, 0.001, -0.9094554), (-0.7135038, 0.501, -0.9094554), (-0.8503118, 0.501, -1.285332),
+            (-0.7135038, 0.001, -0.9094554), (-0.1496882, 0.001, -1.114668), (-0.1496882, 0.501, -1.114668), (-0.7135038, 0.501, -0.9094554),
+            (-0.8503118, 0.001, -1.285332), (-0.8503118, 0.501, -1.285332), (-0.2864962, 0.501, -1.490545), (-0.2864962, 0.001, -1.490545)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "BlockGreen" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0.1496882, 0.001, -1.490545), (0.8503118, 0.501, -0.9094554)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23]
+        rel material:binding = </World/Looks/Green>
+        point3f[] points = [
+            (0.2864962, 0.501, -0.9094554), (0.8503118, 0.501, -1.114668), (0.7135038, 0.501, -1.490545), (0.1496882, 0.501, -1.285332),
+            (0.7135038, 0.001, -1.490545), (0.8503118, 0.001, -1.114668), (0.2864962, 0.001, -0.9094554), (0.1496882, 0.001, -1.285332),
+            (0.7135038, 0.001, -1.490545), (0.7135038, 0.501, -1.490545), (0.8503118, 0.501, -1.114668), (0.8503118, 0.001, -1.114668),
+            (0.1496882, 0.001, -1.285332), (0.2864962, 0.001, -0.9094554), (0.2864962, 0.501, -0.9094554), (0.1496882, 0.501, -1.285332),
+            (0.2864962, 0.001, -0.9094554), (0.8503118, 0.001, -1.114668), (0.8503118, 0.501, -1.114668), (0.2864962, 0.501, -0.9094554),
+            (0.1496882, 0.001, -1.285332), (0.1496882, 0.501, -1.285332), (0.7135038, 0.501, -1.490545), (0.7135038, 0.001, -1.490545)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "BlockBlue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(1.149688, 0.001, -1.490545), (1.850312, 0.501, -0.9094554)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23]
+        rel material:binding = </World/Looks/Blue>
+        point3f[] points = [
+            (1.286496, 0.501, -0.9094554), (1.850312, 0.501, -1.114668), (1.713504, 0.501, -1.490545), (1.149688, 0.501, -1.285332),
+            (1.713504, 0.001, -1.490545), (1.850312, 0.001, -1.114668), (1.286496, 0.001, -0.9094554), (1.149688, 0.001, -1.285332),
+            (1.713504, 0.001, -1.490545), (1.713504, 0.501, -1.490545), (1.850312, 0.501, -1.114668), (1.850312, 0.001, -1.114668),
+            (1.149688, 0.001, -1.285332), (1.286496, 0.001, -0.9094554), (1.286496, 0.501, -0.9094554), (1.149688, 0.501, -1.285332),
+            (1.286496, 0.001, -0.9094554), (1.850312, 0.001, -1.114668), (1.850312, 0.501, -1.114668), (1.286496, 0.501, -0.9094554),
+            (1.149688, 0.001, -1.285332), (1.149688, 0.501, -1.285332), (1.713504, 0.501, -1.490545), (1.713504, 0.001, -1.490545)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Ideal" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-1.425, 0, 0), (-0.825, 0.8, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Ideal>
+        point3f[] points = [
+            (-1.425, 0, 0), (-0.825, 0, 0), (-0.825, 0.8, 0), (-1.425, 0.8, 0)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Frosted" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-0.675, 0, 0), (-0.075, 0.8, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Frosted>
+        point3f[] points = [
+            (-0.675, 0, 0), (-0.075, 0, 0), (-0.075, 0.8, 0), (-0.675, 0.8, 0)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Slab" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0.075, 0.001, -0.025), (0.675, 0.801, 0.025)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23]
+        rel material:binding = </World/Looks/Slab>
+        point3f[] points = [
+            (0.075, 0.801, 0.025), (0.675, 0.801, 0.025), (0.675, 0.801, -0.025), (0.075, 0.801, -0.025),
+            (0.675, 0.001, -0.025), (0.675, 0.001, 0.025), (0.075, 0.001, 0.025), (0.075, 0.001, -0.025),
+            (0.675, 0.001, -0.025), (0.675, 0.801, -0.025), (0.675, 0.801, 0.025), (0.675, 0.001, 0.025),
+            (0.075, 0.001, -0.025), (0.075, 0.001, 0.025), (0.075, 0.801, 0.025), (0.075, 0.801, -0.025),
+            (0.075, 0.001, 0.025), (0.675, 0.001, 0.025), (0.675, 0.801, 0.025), (0.075, 0.801, 0.025),
+            (0.075, 0.001, -0.025), (0.075, 0.801, -0.025), (0.675, 0.801, -0.025), (0.675, 0.001, -0.025)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "PresenceFront" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(0.825, 0, 0.05), (1.225, 0.8, 0.05)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Presence>
+        point3f[] points = [
+            (0.825, 0, 0.05), (1.225, 0, 0.05), (1.225, 0.8, 0.05), (0.825, 0.8, 0.05)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "PresenceBack" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(1.025, 0, -0.05), (1.425, 0.8, -0.05)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Presence>
+        point3f[] points = [
+            (1.025, 0, -0.05), (1.425, 0, -0.05), (1.425, 0.8, -0.05), (1.025, 0.8, -0.05)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+}
