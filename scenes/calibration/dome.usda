@@ -1,0 +1,97 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "C03"
+            string[] tags = ["calibration"]
+            int[] extent = [64, 64]
+            dictionary karma = {
+                int spp = 1024
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary sky_left = {
+                    int[] rect = [4, 4, 12, 26]
+                    double[] expect = [2.0, 1.0, 1.0]
+                }
+                dictionary sky_right = {
+                    int[] rect = [38, 6, 58, 26]
+                    double[] expect = [0.25, 1.0, 1.0]
+                }
+                dictionary sun_disc = {
+                    int[] rect = [19, 15, 22, 18]
+                    double[] expect = [52.0, 51.0, 51.0]
+                }
+                dictionary floor = {
+                    int[] rect = [8, 40, 56, 60]
+                    double[] expect = [0.989262, 0.4494665, 0.2377926]
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = "Calibration: a latlong dome of 8 x 4 constant blocks and a sun over a Lambert plane. Written by tools/make_calibration.py."
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float focalLength = 10.0
+        float horizontalAperture = 20.0
+        float verticalAperture = 20.0
+        float2 clippingRange = (0.01, 10000)
+        double3 xformOp:translate = (0.0, 0.0, 0.0)
+        float3 xformOp:rotateXYZ = (0.0, 0.0, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1000.0, -1.0, 1000.0), (1000.0, -1.0, 1000.0), (1000.0, -1.0, -1000.0), (-1000.0, -1.0, -1000.0)]
+        rel material:binding = </World/Looks/Lambert>
+    }
+    def DomeLight "Sky"
+    {
+        asset inputs:texture:file = @dome_blocks.exr@
+        token inputs:texture:format = "latlong"
+        float inputs:intensity = 2.0
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 10.0
+        float inputs:intensity = 50.0
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-24.505067825317383, -160.2328338623047, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Lambert"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Lambert/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.8, 0.5, 0.2)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+}

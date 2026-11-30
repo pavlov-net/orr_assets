@@ -1,0 +1,4 @@
+# A reference's render key hashes the files its scene reads by their bytes, so every checkout
+# keeps the same line ends.
+* text=auto eol=lf
+*.exr binary
