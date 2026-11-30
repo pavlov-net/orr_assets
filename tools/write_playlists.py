@@ -40,6 +40,16 @@ def string(text):
     return json.dumps(text, ensure_ascii=False)
 
 
+def strings(value):
+    """The strings of `value`, a USD string[], which Sdf returns as a Vt.StringArray."""
+    if isinstance(value, str):
+        return []
+    try:
+        return [v for v in value if isinstance(v, str)]
+    except TypeError:
+        return []
+
+
 def entry(scene):
     """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
     layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
@@ -65,7 +75,7 @@ def entry(scene):
         except (ValueError, KeyError, TypeError):
             pass  # The sidecar alone, which orr reports as broken.
         lines.append(f"sidecar = {string(relative(sidecar))}")
-    return tags if isinstance(tags, list) else [], "\n".join(lines) + "\n"
+    return strings(tags), "\n".join(lines) + "\n"
 
 
 def main():
