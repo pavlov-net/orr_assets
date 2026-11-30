@@ -1,0 +1,394 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S04"
+            string[] tags = ["quick", "materials"]
+            int[] extent = [600, 200]
+            dictionary karma = {
+                int spp = 1024
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary srgb_dark_skin = {
+                    int[] rect = [52, 32, 68, 48]
+                    double[] expect = [0.1559265, 0.08021982, 0.05448028]
+                    double white = 1
+                }
+                dictionary srgb_light_skin = {
+                    int[] rect = [92, 32, 108, 48]
+                    double[] expect = [0.5520114, 0.3049873, 0.2158605]
+                    double white = 1
+                }
+                dictionary srgb_blue_sky = {
+                    int[] rect = [132, 32, 148, 48]
+                    double[] expect = [0.1169707, 0.1946178, 0.3324515]
+                    double white = 1
+                }
+                dictionary srgb_foliage = {
+                    int[] rect = [172, 32, 188, 48]
+                    double[] expect = [0.1022417, 0.1499598, 0.05126946]
+                    double white = 1
+                }
+                dictionary srgb_blue_flower = {
+                    int[] rect = [212, 32, 228, 48]
+                    double[] expect = [0.223228, 0.2158605, 0.4341536]
+                    double white = 1
+                }
+                dictionary srgb_bluish_green = {
+                    int[] rect = [252, 32, 268, 48]
+                    double[] expect = [0.1274377, 0.5149177, 0.4019778]
+                    double white = 1
+                }
+                dictionary srgb_orange = {
+                    int[] rect = [52, 72, 68, 88]
+                    double[] expect = [0.7156935, 0.1946178, 0.02732089]
+                    double white = 1
+                }
+                dictionary srgb_purplish_blue = {
+                    int[] rect = [92, 72, 108, 88]
+                    double[] expect = [0.06124605, 0.1070231, 0.381326]
+                    double white = 1
+                }
+                dictionary srgb_moderate_red = {
+                    int[] rect = [132, 72, 148, 88]
+                    double[] expect = [0.5520114, 0.08865559, 0.1169707]
+                    double white = 1
+                }
+                dictionary srgb_purple = {
+                    int[] rect = [172, 72, 188, 88]
+                    double[] expect = [0.1070231, 0.0451862, 0.1441285]
+                    double white = 1
+                }
+                dictionary srgb_yellow_green = {
+                    int[] rect = [212, 72, 228, 88]
+                    double[] expect = [0.3419144, 0.4910208, 0.05126946]
+                    double white = 1
+                }
+                dictionary srgb_orange_yellow = {
+                    int[] rect = [252, 72, 268, 88]
+                    double[] expect = [0.7605245, 0.3613068, 0.02121901]
+                    double white = 1
+                }
+                dictionary srgb_blue = {
+                    int[] rect = [52, 112, 68, 128]
+                    double[] expect = [0.02121901, 0.0451862, 0.3049873]
+                    double white = 1
+                }
+                dictionary srgb_green = {
+                    int[] rect = [92, 112, 108, 128]
+                    double[] expect = [0.06124605, 0.2961383, 0.06480327]
+                    double white = 1
+                }
+                dictionary srgb_red = {
+                    int[] rect = [132, 112, 148, 128]
+                    double[] expect = [0.4341536, 0.02955683, 0.03954624]
+                    double white = 1
+                }
+                dictionary srgb_yellow = {
+                    int[] rect = [172, 112, 188, 128]
+                    double[] expect = [0.838799, 0.5775804, 0.01298303]
+                    double white = 1
+                }
+                dictionary srgb_magenta = {
+                    int[] rect = [212, 112, 228, 128]
+                    double[] expect = [0.5028865, 0.08865559, 0.3049873]
+                    double white = 1
+                }
+                dictionary srgb_cyan = {
+                    int[] rect = [252, 112, 268, 128]
+                    double[] expect = [0, 0.2462013, 0.381326]
+                    double white = 1
+                }
+                dictionary srgb_white = {
+                    int[] rect = [52, 152, 68, 168]
+                    double[] expect = [0.8962694, 0.8962694, 0.8962694]
+                    double white = 1
+                }
+                dictionary srgb_neutral_80 = {
+                    int[] rect = [92, 152, 108, 168]
+                    double[] expect = [0.5775804, 0.5775804, 0.5775804]
+                    double white = 1
+                }
+                dictionary srgb_neutral_63 = {
+                    int[] rect = [132, 152, 148, 168]
+                    double[] expect = [0.3515326, 0.3515326, 0.3515326]
+                    double white = 1
+                }
+                dictionary srgb_neutral_48 = {
+                    int[] rect = [172, 152, 188, 168]
+                    double[] expect = [0.1946178, 0.1946178, 0.1946178]
+                    double white = 1
+                }
+                dictionary srgb_neutral_33 = {
+                    int[] rect = [212, 152, 228, 168]
+                    double[] expect = [0.09084171, 0.09084171, 0.09084171]
+                    double white = 1
+                }
+                dictionary srgb_black = {
+                    int[] rect = [252, 152, 268, 168]
+                    double[] expect = [0.03433981, 0.03433981, 0.03433981]
+                    double white = 1
+                }
+                dictionary p3_dark_skin = {
+                    int[] rect = [332, 32, 348, 48]
+                    double[] expect = [0.1729559, 0.07703583, 0.05046407]
+                    double white = 1
+                }
+                dictionary p3_light_skin = {
+                    int[] rect = [372, 32, 388, 48]
+                    double[] expect = [0.607577, 0.2945982, 0.2022507]
+                    double white = 1
+                }
+                dictionary p3_blue_sky = {
+                    int[] rect = [412, 32, 428, 48]
+                    double[] expect = [0.0995047, 0.1978834, 0.3475218]
+                    double white = 1
+                }
+                dictionary p3_foliage = {
+                    int[] rect = [452, 32, 468, 48]
+                    double[] expect = [0.09150802, 0.1519667, 0.04250787]
+                    double white = 1
+                }
+                dictionary p3_blue_flower = {
+                    int[] rect = [492, 32, 508, 48]
+                    double[] expect = [0.2248852, 0.2155506, 0.4554614]
+                    double white = 1
+                }
+                dictionary p3_bluish_green = {
+                    int[] rect = [532, 32, 548, 48]
+                    double[] expect = [0.04027786, 0.5312139, 0.3984879]
+                    double white = 1
+                }
+                dictionary p3_orange = {
+                    int[] rect = [332, 72, 348, 88]
+                    double[] expect = [0.8329044, 0.172703, 0.0006473673]
+                    double white = 1
+                }
+                dictionary p3_purplish_blue = {
+                    int[] rect = [372, 72, 388, 88]
+                    double[] expect = [0.05094896, 0.1089483, 0.4091817]
+                    double white = 1
+                }
+                dictionary p3_moderate_red = {
+                    int[] rect = [412, 72, 428, 88]
+                    double[] expect = [0.6562387, 0.06916825, 0.1106541]
+                    double white = 1
+                }
+                dictionary p3_purple = {
+                    int[] rect = [452, 72, 468, 88]
+                    double[] expect = [0.1209327, 0.04258553, 0.1526376]
+                    double white = 1
+                }
+                dictionary p3_yellow_green = {
+                    int[] rect = [492, 72, 508, 88]
+                    double[] expect = [0.3083744, 0.4972918, 0.01098159]
+                    double white = 1
+                }
+                dictionary p3_orange_yellow = {
+                    int[] rect = [532, 72, 548, 88]
+                    double[] expect = [0.8503246, 0.3445169, -0.0200423]
+                    double white = 1
+                }
+                dictionary p3_blue = {
+                    int[] rect = [332, 112, 348, 128]
+                    double[] expect = [0.01582783, 0.04619419, 0.3309896]
+                    double white = 1
+                }
+                dictionary p3_green = {
+                    int[] rect = [372, 112, 388, 128]
+                    double[] expect = [0.008409358, 0.3060171, 0.04668185]
+                    double white = 1
+                }
+                dictionary p3_red = {
+                    int[] rect = [412, 112, 428, 128]
+                    double[] expect = [0.5251637, 0.01254073, 0.03258264]
+                    double white = 1
+                }
+                dictionary p3_yellow = {
+                    int[] rect = [452, 112, 468, 128]
+                    double[] expect = [0.8975576, 0.5665944, -0.04763168]
+                    double white = 1
+                }
+                dictionary p3_magenta = {
+                    int[] rect = [492, 112, 508, 128]
+                    double[] expect = [0.5960636, 0.0712343, 0.3181125]
+                    double white = 1
+                }
+                dictionary p3_cyan = {
+                    int[] rect = [532, 112, 548, 128]
+                    double[] expect = [-0.05538057, 0.2565558, 0.39944]
+                    double white = 1
+                }
+                dictionary p3_white = {
+                    int[] rect = [332, 152, 348, 168]
+                    double[] expect = [0.8962694, 0.8962694, 0.8962694]
+                    double white = 1
+                }
+                dictionary p3_neutral_80 = {
+                    int[] rect = [372, 152, 388, 168]
+                    double[] expect = [0.5775804, 0.5775804, 0.5775804]
+                    double white = 1
+                }
+                dictionary p3_neutral_63 = {
+                    int[] rect = [412, 152, 428, 168]
+                    double[] expect = [0.3515326, 0.3515326, 0.3515326]
+                    double white = 1
+                }
+                dictionary p3_neutral_48 = {
+                    int[] rect = [452, 152, 468, 168]
+                    double[] expect = [0.1946178, 0.1946178, 0.1946178]
+                    double white = 1
+                }
+                dictionary p3_neutral_33 = {
+                    int[] rect = [492, 152, 508, 168]
+                    double[] expect = [0.09084171, 0.09084171, 0.09084171]
+                    double white = 1
+                }
+                dictionary p3_black = {
+                    int[] rect = [532, 152, 548, 168]
+                    double[] expect = [0.03433981, 0.03433981, 0.03433981]
+                    double white = 1
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """Scene S04: one chart of 24 colors read twice, as sRGB on the left and as Display P3 on the right, each a Lambert plane under a 5-degree sun. It proves that 8-bit textures decode to the right colors in both color spaces, judged as a CIE76 color difference.
+color_chart.png holds 6 by 4 patches of 32 by 32 texels. Its codes are this scene's own: six neutrals (243, 200, 160, 122, 85 and 52 on every channel), two skin tones, sky, foliage, flower and teal colors, primaries and secondaries. Read as Display P3, the yellow, orange yellow and cyan patches fall outside Rec.709.
+The camera, 1 m above the planes, looks straight down with a view of 3 m by 1 m (focal length 10, apertures 30 and 10), so each 0.2 m patch spans 40 by 40 pixels: patch (column c, row r) of the sRGB chart starts at pixel (40 + 40c, 20 + 40r) and of the P3 chart at (320 + 40c, 20 + 40r). Each region is a patch's middle 16 by 16 pixels.
+The sun is calibration C01's: it shines straight down with normalize = 0 and intensity 1/sin²(2.5°), so a plane of albedo ρ reflects ρ nits, and a white of 1 nit is the albedo 1 the color difference is taken against. A patch's expect is its codes' sRGB decode, and for the P3 chart that decode taken from Display P3 to Rec.709 with the D65 primaries' matrix, negative where the color is outside Rec.709."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float focalLength = 10.0
+        float horizontalAperture = 30.0
+        float verticalAperture = 10.0
+        float2 clippingRange = (0.01, 1000000)
+        double3 xformOp:translate = (0.0, 1.0, 0.0)
+        float3 xformOp:rotateXYZ = (-90.0, 0.0, 0.0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def Mesh "Srgb" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        doc = "The chart read as sRGB."
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.3, 0, 0.4), (-0.1, 0, 0.4), (-0.1, 0, -0.4), (-1.3, 0, -0.4)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Srgb>
+    }
+    def Mesh "DisplayP3" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        doc = "The chart read as Display P3."
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.1, 0, 0.4), (1.3, 0, 0.4), (1.3, 0, -0.4), (0.1, 0, -0.4)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/DisplayP3>
+    }
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5.0
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Srgb"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Srgb/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color.connect = </World/Looks/Srgb/Graph.outputs:color>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+
+            def NodeGraph "Graph"
+            {
+                color3f outputs:color.connect = </World/Looks/Srgb/Graph/Image.outputs:out>
+
+                def Shader "Image"
+                {
+                    uniform token info:id = "ND_image_color3"
+                    asset inputs:file = @color_chart.png@ (
+                        colorSpace = "srgb_texture"
+                    )
+                    float2 inputs:texcoord.connect = </World/Looks/Srgb/Graph/St.outputs:out>
+                    color3f outputs:out
+                }
+
+                def Shader "St"
+                {
+                    uniform token info:id = "ND_geompropvalue_vector2"
+                    string inputs:geomprop = "st"
+                    float2 outputs:out
+                }
+            }
+        }
+
+        def Material "DisplayP3"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/DisplayP3/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color.connect = </World/Looks/DisplayP3/Graph.outputs:color>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+
+            def NodeGraph "Graph"
+            {
+                color3f outputs:color.connect = </World/Looks/DisplayP3/Graph/Image.outputs:out>
+
+                def Shader "Image"
+                {
+                    uniform token info:id = "ND_image_color3"
+                    asset inputs:file = @color_chart.png@ (
+                        colorSpace = "srgb_displayp3"
+                    )
+                    float2 inputs:texcoord.connect = </World/Looks/DisplayP3/Graph/St.outputs:out>
+                    color3f outputs:out
+                }
+
+                def Shader "St"
+                {
+                    uniform token info:id = "ND_geompropvalue_vector2"
+                    string inputs:geomprop = "st"
+                    float2 outputs:out
+                }
+            }
+        }
+    }
+}
