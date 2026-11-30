@@ -24,7 +24,7 @@
                 }
                 dictionary floor = {
                     int[] rect = [8, 40, 56, 60]
-                    double[] expect = [1.026027, 0.4537668, 0.2315067]
+                    double[] expect = [0.989262, 0.4494665, 0.2377926]
                 }
             }
         }
@@ -35,8 +35,12 @@
     upAxis = "Y"
 )
 
-def Xform "World"
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
 {
+    uniform token colorSpace:name = "lin_rec709_scene"
+
     def Camera "Camera"
     {
         float focalLength = 10.0

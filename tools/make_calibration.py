@@ -19,9 +19,10 @@ karma/render.py checks it through its regions' `expect`:
   and lighting a Lambert plane below it. It proves the dome's orientation, handedness and
   intensity scale, seen directly and as light.
 
-Every scene is Y up, 1 m per unit, with untessellated meshes and the plane's OpenPBR albedo in
-linear Rec.709, USD's default color space, in which the expect values are too. Pixel rects
-are [x0, y0, x1, y1], top-left origin, half-open.
+Every scene is Y up, 1 m per unit, with untessellated meshes. Its colors are linear Rec.709, as
+the ColorSpaceAPI on its root prim states, and so are the expect values, though orr and Karma
+multiply colors in linear Rec.2020. Pixel rects are [x0, y0, x1, y1], top-left origin,
+half-open.
 """
 
 import hashlib
@@ -40,6 +41,34 @@ APERTURE = 20.0
 ALBEDO = (0.8, 0.5, 0.2)
 SPP = 1024
 REPLICAS = 2
+
+
+# Linear Rec.709 to linear Rec.2020 (ITU-R BT.2087), as OCIO's config gives it. orr and the
+# Karma script multiply colors in linear Rec.2020; scenes and expects are linear Rec.709.
+TO_REC2020 = (
+    (0.6274039, 0.3292830, 0.0433131),
+    (0.0690973, 0.9195404, 0.0113623),
+    (0.0163914, 0.0880133, 0.8955953),
+)
+
+
+def apply(m, v):
+    return tuple(sum(m[r][c] * v[c] for c in range(3)) for r in range(3))
+
+
+def inverse(m):
+    (a, b, c), (d, e, f), (g, h, i) = m
+    cof = ((e * i - f * h, c * h - b * i, b * f - c * e),
+           (f * g - d * i, a * i - c * g, c * d - a * f),
+           (d * h - e * g, b * g - a * h, a * e - b * d))
+    det = a * cof[0][0] + b * cof[1][0] + c * cof[2][0]
+    return tuple(tuple(x / det for x in row) for row in cof)
+
+
+def product(u, v):
+    """The product of two linear Rec.709 colors, taken in linear Rec.2020, in linear Rec.709."""
+    w = tuple(p * q for p, q in zip(apply(TO_REC2020, u), apply(TO_REC2020, v)))
+    return apply(inverse(TO_REC2020), w)
 
 
 def f32(x):
@@ -149,8 +178,12 @@ def write(name, scene_id, doc, body, regions):
 {header(scene_id, doc, regions)}
 )
 
-def Xform "World"
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
 {{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
 {body}
 {LOOKS}}}
 """
@@ -432,7 +465,9 @@ def dome():
                 irradiance[c] += DOME_INTENSITY * value * (math.pi / 4) * 0.25
     assert math.asin(to_sun[1]) > sun_cap
     sun_irradiance = sun_radiance * math.pi * math.sin(sun_cap) ** 2 * to_sun[1]
-    floor = tuple(f32(al) * (e + sun_irradiance) / math.pi for al, e in zip(ALBEDO, irradiance))
+    # Colored light on a colored floor: the product is taken where orr takes it.
+    floor = product(tuple(f32(al) for al in ALBEDO),
+                    tuple((e + sun_irradiance) / math.pi for e in irradiance))
     regions = [
         ("sky_left", (4, 4, 12, 26), sky),
         ("sky_right", (38, 6, 58, 26), sky),

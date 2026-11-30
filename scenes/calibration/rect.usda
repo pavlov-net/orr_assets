@@ -31,8 +31,12 @@
     upAxis = "Y"
 )
 
-def Xform "World"
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
 {
+    uniform token colorSpace:name = "lin_rec709_scene"
+
     def Camera "Camera"
     {
         float focalLength = 10.0
