@@ -60,7 +60,10 @@ takes a color with no color space as already in that space, where USD and orr ta
 linear Rec.709, so every color in a scene must have one: the scene's root prim applies
 ColorSpaceAPI with `colorSpace:name = "lin_rec709_scene"`, which Karma resolves as USD does.
 Karma converts textures from linear Rec.709 whatever they state. Each replica is linear,
-scene-referred radiance in nits, in linear Rec.2020, as its EXR's `chromaticities` say.
+scene-referred radiance in nits, in linear Rec.2020, as its EXR's `chromaticities` say. Its
+header keeps only the attributes `EXR_ATTRIBUTES` names: husk's others record the host, the
+user, local paths and the hardware, which no published file holds. The sidecar records husk's
+version number alone, as husk prints its own path with it.
 """
 
 import argparse
@@ -88,6 +91,18 @@ DEPTH = 64.0
 # left before a float overflows.
 NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
+# The header attributes a reference's EXRs keep. husk also writes the host, the user, local paths,
+# the hardware and its timings, which no published file may hold.
+EXR_ATTRIBUTES = {
+    "chromaticities",
+    "compression",
+    "name",
+    "oiio:subimagename",
+    "PixelAspectRatio",
+    "screenWindowCenter",
+    "screenWindowWidth",
+    "Software",
+}
 # orr's working space, and so Karma's rendering space, by OCIO's aliases.
 RENDERING_SPACE = "lin_rec2020_scene"
 LUMINANCE = np.array([0.2627, 0.6780, 0.0593])
@@ -196,14 +211,15 @@ def husk_path():
 
 
 def husk_version():
-    """husk's path and the version it prints, which names Karma's."""
+    """husk's path and its version, such as `22.0.508`, which is Houdini's and Karma's. husk
+    prints its own path before the version, which nothing records."""
     husk = husk_path()
     # husk exits with status 1 after printing its version.
     result = subprocess.run([str(husk), "--version"], capture_output=True, text=True, check=False)
-    version = result.stdout.strip()
-    if " version " not in version:
-        fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
-    return husk, version
+    printed = result.stdout.strip()
+    if " version " not in printed:
+        fail(f"husk --version printed {printed!r}, {result.stderr.strip()!r}")
+    return husk, printed.rsplit(" version ", 1)[1].strip()
 
 
 def rendering_config(directory):
@@ -426,9 +442,10 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
     return layer
 
 
-def set_chromaticities(path, colors):
-    """Rewrites the EXR with Rec.2020 chromaticities on each part that holds a color. `colors`
-    maps each part's name, in order, to whether it does; a file with other parts fails."""
+def rewrite_exr(path, colors):
+    """Rewrites the EXR with Rec.2020 chromaticities on each part that holds a color, and no
+    other header attribute than `EXR_ATTRIBUTES`. `colors` maps each part's name, in order, to
+    whether it does; a file with other parts fails."""
     parts = len(colors)
     images = []
     for part in range(parts):
@@ -443,6 +460,10 @@ def set_chromaticities(path, colors):
     specs = []
     for image, color in zip(images, colors.values()):
         spec = image.spec()
+        for name in [a.name for a in spec.extra_attribs if a.name not in EXR_ATTRIBUTES]:
+            spec.erase_attribute(name)
+        # An empty DateTime keeps OpenImageIO from stamping the time of this write.
+        spec.attribute("DateTime", "")
         if color:
             spec.attribute("chromaticities", oiio.TypeDesc("float[8]"), REC2020)
         else:
@@ -629,9 +650,9 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
         start = time.monotonic()
         subprocess.run(command, check=True, cwd=out, env=os.environ | {"OCIO": str(ocio_path)})
         seconds.append(time.monotonic() - start)
-        set_chromaticities(out / f"{k}.exr", {BEAUTY[0]: True})
+        rewrite_exr(out / f"{k}.exr", {BEAUTY[0]: True})
         if k == 0:
-            set_chromaticities(out / "aovs.exr", {v[0]: v[3].startswith("color") for v in AOVS})
+            rewrite_exr(out / "aovs.exr", {v[0]: v[3].startswith("color") for v in AOVS})
         print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
 
     sidecar = {

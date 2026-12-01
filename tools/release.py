@@ -38,9 +38,10 @@ import tempfile
 import time
 from pathlib import Path
 
+import OpenImageIO as oiio
 from lint_scenes import SceneError
 from pxr import Sdf, UsdUtils
-from render_karma import REPO, git, husk_version, rendering_config, stale
+from render_karma import EXR_ATTRIBUTES, REPO, git, husk_version, rendering_config, stale
 from write_playlists import playlists, string
 
 GITHUB = "pavlov-net/orr_assets"
@@ -95,13 +96,29 @@ def layout(entries):
     return scenes, sources
 
 
+def extra_exr_attributes(path):
+    """The header attributes of the EXR at `path` beyond those render_karma.py keeps, other than
+    those OpenImageIO makes up as it reads: husk's record of the host, the user and local paths,
+    if render_karma.py didn't strip it."""
+    image = oiio.ImageBuf(str(path))
+    found = set()
+    for part in range(image.nsubimages):
+        image.reset(str(path), subimage=part, miplevel=0)
+        names = {a.name for a in image.spec().extra_attribs}
+        found |= {n for n in names - EXR_ATTRIBUTES if not n.startswith(("oiio:", "openexr:"))}
+    return found
+
+
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def release(*args, check=True):
-    """Runs `gh release` on this repository; returns whether it succeeded."""
-    run = subprocess.run(["gh", "release", *args, "--repo", GITHUB], check=check)
+def release(*args, check=True, quiet=False):
+    """Runs `gh release` on this repository; returns whether it succeeded. `quiet` keeps its
+    output, such as "release not found", off the console."""
+    run = subprocess.run(
+        ["gh", "release", *args, "--repo", GITHUB], check=check, capture_output=quiet
+    )
     return run.returncode == 0
 
 
@@ -129,7 +146,7 @@ def main():
             fail(f"{commit} isn't on GitHub; push it first")
         # A release, a draft or a tag left from a deleted release: the new one would get its
         # commit, or gh would act on the old draft.
-        if found(f"git/ref/tags/{args.tag}") or release("view", args.tag, check=False):
+        if found(f"git/ref/tags/{args.tag}") or release("view", args.tag, check=False, quiet=True):
             fail(f"{args.tag} is taken; pass another --tag")
     lists = playlists()
 
@@ -145,6 +162,9 @@ def main():
         fail("these references are missing or stale; render them first: " + " ".join(map(str, old)))
 
     scenes, sources = layout(lists["complete"])
+    for path, source in sources.items():
+        if source.suffix.lower() == ".exr" and (extra := extra_exr_attributes(source)):
+            fail(f"{source}'s header holds {sorted(extra)}, which no release may hold")
     out = REPO / "build" / "release" / args.tag
     assets = out.with_name(f"{args.tag}.assets")
     shutil.rmtree(out, ignore_errors=True)
@@ -171,7 +191,7 @@ def main():
         return
 
     notes = (
-        f"Scenes and Karma references from {GITHUB}@{commit}, rendered with {version}. "
+        f"Scenes and Karma references from {GITHUB}@{commit}, rendered by Karma {version}. "
         f"quick.toml lists {len(lists['quick'])} scenes and complete.toml "
         f"{len(lists['complete'])}; every other asset is named by its sha256."
     )
