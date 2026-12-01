@@ -195,6 +195,17 @@ def husk_path():
     return Path(hfs) / "bin" / ("husk.exe" if os.name == "nt" else "husk")
 
 
+def husk_version():
+    """husk's path and the version it prints, which names Karma's."""
+    husk = husk_path()
+    # husk exits with status 1 after printing its version.
+    result = subprocess.run([str(husk), "--version"], capture_output=True, text=True, check=False)
+    version = result.stdout.strip()
+    if " version " not in version:
+        fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
+    return husk, version
+
+
 def rendering_config(directory):
     """Writes Houdini's OCIO config with linear Rec.2020 as its scene_linear role, which Karma
     renders in, to `directory`. Returns its path, its name, and the matrix from linear Rec.709
@@ -675,12 +686,7 @@ def main():
     parser.add_argument("scenes", nargs="+", type=Path)
     args = parser.parse_args()
     scenes = [scene.resolve() for scene in args.scenes]
-    husk = husk_path()
-    # husk exits with status 1 after printing its version.
-    result = subprocess.run([str(husk), "--version"], capture_output=True, text=True, check=False)
-    version = result.stdout.strip()
-    if " version " not in version:
-        fail(f"husk --version printed {version!r}, {result.stderr.strip()!r}")
+    husk, version = husk_version()
     ocio_dir = tempfile.TemporaryDirectory()
     ocio_path, ocio_name, matrix = rendering_config(ocio_dir.name)
     if args.stale:

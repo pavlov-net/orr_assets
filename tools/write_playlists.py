@@ -18,11 +18,13 @@ to the playlist, so orr needs to know nothing of where this checkout keeps its f
 
 A Karma scene with no reference yet is listed without one, and orr reports it as not assessed.
 A layer under `scenes/` with no `orr` test data in its header isn't a scene and isn't listed.
+tools/release.py picks the same scenes and writes them in the same format.
 """
 
 import json
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pxr import Sdf, Tf
@@ -31,8 +33,23 @@ from render_karma import REPO, reference_dir
 OUT = REPO / "build" / "playlists"
 
 
-def relative(path):
-    return Path(os.path.relpath(path, OUT)).as_posix()
+@dataclass
+class Entry:
+    """A scene of a playlist: its name and the files the playlist lists for it."""
+
+    name: str
+    stage: Path
+    replicas: list = field(default_factory=list)
+    sidecar: Path | None = None
+
+    def toml(self, path):
+        """The entry in a playlist, with `path` giving each file's path in it."""
+        lines = ["[[scene]]", f"name = {string(self.name)}", f"stage = {string(path(self.stage))}"]
+        if self.replicas:
+            lines.append(f"replicas = [{', '.join(string(path(r)) for r in self.replicas)}]")
+        if self.sidecar:
+            lines.append(f"sidecar = {string(path(self.sidecar))}")
+        return "\n".join(lines) + "\n"
 
 
 def string(text):
@@ -64,33 +81,43 @@ def entry(scene):
     header = layer.customLayerData["orr"] if layer else None
     if not isinstance(header, dict):
         header = {"tags": ["quick"]}
-    tags = header.get("tags")
-    lines = ["[[scene]]", f"name = {string(name)}", f"stage = {string(relative(scene))}"]
+    result = Entry(name, scene)
     sidecar = reference_dir(scene) / "sidecar.json"
     if "karma" in header and sidecar.is_file():
         try:
             replicas = json.loads(sidecar.read_text(encoding="utf-8"))["replicas"]
-            paths = ", ".join(string(relative(sidecar.parent / r)) for r in replicas)
-            lines.append(f"replicas = [{paths}]")
+            result.replicas = [sidecar.parent / r for r in replicas]
         except (ValueError, KeyError, TypeError):
             pass  # The sidecar alone, which orr reports as broken.
-        lines.append(f"sidecar = {string(relative(sidecar))}")
-    return strings(tags), "\n".join(lines) + "\n"
+        result.sidecar = sidecar
+    return strings(header.get("tags")), result
+
+
+def playlists():
+    """Each playlist's name and its entries."""
+    scenes = sorted((REPO / "scenes").rglob("*.usda"))
+    entries = [e for e in map(entry, scenes) if e is not None]
+    lists = {
+        "quick": [e for tags, e in entries if "quick" in tags],
+        "complete": [e for _, e in entries],
+    }
+    for name, scenes in lists.items():
+        if not scenes:
+            sys.exit(f"no scene for {name}.toml, which orr refuses")
+    return lists
 
 
 def main():
-    scenes = sorted((REPO / "scenes").rglob("*.usda"))
-    entries = [e for e in map(entry, scenes) if e is not None]
     OUT.mkdir(parents=True, exist_ok=True)
-    playlists = {
-        "quick": [text for tags, text in entries if "quick" in tags],
-        "complete": [text for _, text in entries],
-    }
-    for name, texts in playlists.items():
-        if not texts:
-            sys.exit(f"no scene for {name}.toml, which orr refuses")
-        (OUT / f"{name}.toml").write_text("\n".join(texts), encoding="utf-8")
-        print(f"{OUT / name}.toml: {len(texts)} scenes")
+
+    def relative(path):
+        return Path(os.path.relpath(path, OUT)).as_posix()
+
+    for name, entries in playlists().items():
+        (OUT / f"{name}.toml").write_text(
+            "\n".join(e.toml(relative) for e in entries), encoding="utf-8"
+        )
+        print(f"{OUT / name}.toml: {len(entries)} scenes")
 
 
 if __name__ == "__main__":
