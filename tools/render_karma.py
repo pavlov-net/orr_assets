@@ -163,6 +163,7 @@ HUSK_FLAGS = [
     # husk renders the stage's whole time code range otherwise.
     "--frame-count",
     "1",
+    # A summary of Karma's warnings, such as an input it doesn't support, after the render.
     "--error-summary",
     "force",
 ]
@@ -637,6 +638,7 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
         "aovs": {"file": "aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
         "settings": {name: value for name, (_, value) in SETTINGS.items()}
         | {"karma:global:pathtracedsamples": spp},
+        "husk_flags": HUSK_FLAGS,
         "light_overrides": {
             str(p): {name: value for name, (_, value) in attrs.items()}
             for p, attrs in lights.items()
