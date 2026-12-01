@@ -101,11 +101,12 @@ def extra_exr_attributes(path):
     those OpenImageIO makes up as it reads: husk's record of the host, the user and local paths,
     if render_karma.py didn't strip it."""
     image = oiio.ImageBuf(str(path))
-    if not image.init_spec(str(path), 0, 0):
-        fail(f"{path}: {image.geterror()}")
     found = set()
-    for part in range(image.nsubimages):
+    for part in range(max(image.nsubimages, 1)):
         image.reset(str(path), subimage=part, miplevel=0)
+        image.init_spec(str(path), part, 0)
+        if image.has_error:
+            fail(f"{path} part {part}: {image.geterror()}")
         names = {a.name for a in image.spec().extra_attribs}
         found |= {n for n in names - EXR_ATTRIBUTES if not n.startswith(("oiio:", "openexr:"))}
     return found
