@@ -19,8 +19,10 @@ tree, those the stages read included:
     [sha256]
     "lights/rect/rect.usda" = "<sha256>"
 
-The release's assets are the two playlists, under those names, which Renovate looks for in each
-new release to bump orr's pins, and every other file once, named by its sha256. A release is
+The release's assets are the two playlists, under those names; `SHA256SUMS`, their sha256s,
+uploaded first; and every other file once, named by its sha256. To bump orr's pins, Renovate
+finds a pinned sha256 in `SHA256SUMS` and reads the new release's line for the same playlist,
+so it needn't download the release to hash its assets. A release is
 made as a draft, filled, then published, so nobody sees one half uploaded. Needs `gh`, signed
 in to an account that can write releases here.
 """
@@ -154,13 +156,16 @@ def main():
         shutil.copyfile(source, out / path)
         hashes[path] = sha256(out / path)
         shutil.copyfile(source, assets / hashes[path])
+    sums = ""
     for name, entries in lists.items():
         text = "\n".join(e.toml(lambda f, e=e: scenes[e.name][f]) for e in entries)
         files = sorted({p for e in entries for p in scenes[e.name].values()})
         text += "\n[sha256]\n" + "".join(f"{string(p)} = {string(hashes[p])}\n" for p in files)
         (out / f"{name}.toml").write_text(text, encoding="utf-8", newline="\n")
         shutil.copyfile(out / f"{name}.toml", assets / f"{name}.toml")
+        sums += f"{sha256(out / f'{name}.toml')}  {name}.toml\n"
         print(f"{name}.toml: {len(entries)} scenes, {len(files)} files")
+    (assets / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
     if args.dry_run:
         print(f"laid out in {out}; ORR_PLAYLISTS={out} runs orr's tests against it")
         return
@@ -173,8 +178,10 @@ def main():
     release(
         "create", args.tag, "--draft", "--target", commit, "--title", args.tag, "--notes", notes
     )
-    files = sorted(str(f) for f in assets.iterdir())
+    files = sorted(str(f) for f in assets.iterdir() if f.name != "SHA256SUMS")
     try:
+        # First, so that Renovate reaches it before the other small assets.
+        release("upload", args.tag, str(assets / "SHA256SUMS"))
         for i in range(0, len(files), UPLOAD_BATCH):
             release("upload", args.tag, *files[i : i + UPLOAD_BATCH])
         release("edit", args.tag, "--draft=false")
