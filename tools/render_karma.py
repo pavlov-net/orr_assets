@@ -91,8 +91,8 @@ DEPTH = 64.0
 # left before a float overflows.
 NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
-# The header attributes a reference's EXRs keep. husk also writes the host, the user, local paths,
-# the hardware and its timings, which no published file may hold.
+# The header attributes a reference's EXRs keep. husk also writes the host, the user, local paths
+# and the hardware, which no published file may hold, and the run's memory and times.
 EXR_ATTRIBUTES = {
     "chromaticities",
     "compression",
@@ -219,7 +219,7 @@ def husk_version():
     printed = result.stdout.strip()
     if " version " not in printed:
         fail(f"husk --version printed {printed!r}, {result.stderr.strip()!r}")
-    return husk, printed.rsplit(" version ", 1)[1].strip()
+    return husk, printed.rsplit(" version ", 1)[1].split()[0]
 
 
 def rendering_config(directory):
