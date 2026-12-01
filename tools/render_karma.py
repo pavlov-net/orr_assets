@@ -41,8 +41,14 @@ The settings make Karma render what orr's reference mode does, with nothing that
 - a 1-pixel box pixel filter, as orr's reference jitters its samples within the pixel;
 - no color limit, so bright samples keep their value as orr's reference radiance does;
 - no roughness clamping along a path, and caustics traced, not faked;
+- a path leaving a solid dielectric reflects at its inner face too, as orr's does, which
+  Karma skips by default;
+- shadow rays start at the hit, where Karma would move them off meshes with smooth normals;
+- direct light through a refracting surface from lights on either side of it, where Karma
+  would take only those on the side its normal faces;
 - ray depth limits of 64 of each kind, as orr's reference has no roulette before 64 bounces
-  and at least 64 dielectric vertices;
+  and at least 64 dielectric vertices, and a path that reaches one stops there, where Karma
+  would let it through the surface as if thin-walled;
 - the camera sees domes and distant light discs, as orr's sky pixels do, and not sphere or rect
   lights, which orr's camera rays pass through;
 - a SphereLight with `treatAsPoint` emits as the sphere it stands for, as orr reads it;
@@ -127,6 +133,12 @@ SETTINGS = {
     "karma:global:guiding_enable": (Sdf.ValueTypeNames.Bool, False),
     "karma:object:causticsenable": (Sdf.ValueTypeNames.Bool, True),
     "karma:object:causticsroughnessclamp": (Sdf.ValueTypeNames.Float, 0.0),
+    "karma:object:internalreflectenable": (Sdf.ValueTypeNames.Bool, True),
+    # Fix Shadow Terminator.
+    "karma:object:smoothp": (Sdf.ValueTypeNames.Bool, False),
+    # Direct Refraction Subset.
+    "karma:object:lightsubset": (Sdf.ValueTypeNames.Token, "Both"),
+    "karma:object:thinwallatrefractlimit": (Sdf.ValueTypeNames.Bool, False),
     "karma:object:diffuselimit": (Sdf.ValueTypeNames.Float, DEPTH),
     "karma:object:reflectlimit": (Sdf.ValueTypeNames.Float, DEPTH),
     "karma:object:refractlimit": (Sdf.ValueTypeNames.Float, DEPTH),
@@ -148,6 +160,12 @@ HUSK_FLAGS = [
     "none",
     "--ocio",
     "0",
+    # husk renders the stage's whole time code range otherwise.
+    "--frame-count",
+    "1",
+    # A summary of Karma's warnings, such as an input it doesn't support, after the render.
+    "--error-summary",
+    "force",
 ]
 AOVS = [
     ("albedo", "CDA", "lpe", "color3f", "color3f"),
@@ -620,6 +638,7 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
         "aovs": {"file": "aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
         "settings": {name: value for name, (_, value) in SETTINGS.items()}
         | {"karma:global:pathtracedsamples": spp},
+        "husk_flags": HUSK_FLAGS,
         "light_overrides": {
             str(p): {name: value for name, (_, value) in attrs.items()}
             for p, attrs in lights.items()
