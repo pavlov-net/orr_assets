@@ -41,6 +41,10 @@ hook:
   OpenPBR BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`,
   `roughness`, `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above
   0, from a value or a `UsdUVTexture` channel;
+- meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
+  orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
+  script shades those flat. A cube of 8 shared points would otherwise refract like a lens. It
+  fails on another scheme, whose limit surface it doesn't build;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -722,6 +726,20 @@ def set_dome(world, prim):
     return built
 
 
+def set_mesh(obj, prim):
+    """Shades a polygonal mesh without authored normals by its face normals, as orr and Hydra
+    Storm do, where Blender's importer shades every face smooth; the mesh's record."""
+    mesh = UsdGeom.Mesh(prim)
+    scheme = mesh.GetSubdivisionSchemeAttr().Get()
+    if scheme not in (UsdGeom.Tokens.none, UsdGeom.Tokens.bilinear):
+        fail(f"{prim.GetPath()}: subdivisionScheme {scheme}, a limit surface the script can't map")
+    authored = mesh.GetNormalsAttr().HasAuthoredValue()
+    authored |= UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals").HasAuthoredValue()
+    if not authored:
+        obj.data.shade_flat()
+    return {"normals": "authored" if authored else "faces"}
+
+
 class OrrImport(bpy.types.USDHook):
     """Sets what Blender's USD importer reads otherwise than orr; see the module's doc."""
 
@@ -747,7 +765,7 @@ class OrrImport(bpy.types.USDHook):
         # doesn't author metersPerUnit is in USD's fallback, centimeters.
         if UsdGeom.GetStageMetersPerUnit(stage) != 1.0:
             fail(f"{stage.GetRootLayer().identifier}: metersPerUnit isn't 1")
-        built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
+        built = {"materials": {}, "lights": {}, "meshes": {}, "world": None, "ids": ids}
         images = {}
         defaults = None
         # Every active prim, classes and overs too, which connections can reach.
@@ -783,6 +801,8 @@ class OrrImport(bpy.types.USDHook):
                 built["world"] = set_dome(bpy.context.scene.world, prim)
             elif prim.HasAPI(UsdLux.LightAPI):
                 built["lights"][path] = set_light(imported(prim, bpy.types.Object), prim)
+            elif prim.IsA(UsdGeom.Mesh):
+                built["meshes"][path] = set_mesh(imported(prim, bpy.types.Object), prim)
         OrrImport.built = built
         return True
 
