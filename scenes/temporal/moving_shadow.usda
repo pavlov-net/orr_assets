@@ -1,0 +1,111 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "D04"
+            string[] tags = ["temporal"]
+            int[] extent = [256, 256]
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+                int moving_spp = 1024
+            }
+            dictionary shot = {
+                int frames = 96
+                int[] references = [0, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+                dictionary events = {
+                    dictionary sweep = {
+                        int frame = 32
+                        int until = 56
+                    }
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """D04: three slats held above a matte floor slide sideways from frame 32 to frame 56 under a sun, so their shadows sweep across the floor and every pixel the shadows cross changes from lit to shadowed and back.
+The slats are a PointInstancer's three instances of one bar, whose positions are sampled at time codes 0, 32 and 56; they stand still before 32 and after 56. Each moving frame is referenced at 1024 samples. The sun is calibration C01's, tilted 35 degrees toward the camera and turned 20 degrees to the side, so the shadows fall away from the camera and a little to the side. The design's D04 had height fog as well; neither reference renderer reads orr's fog, and orr's importer drops USD volumes, so it has none."""
+    metersPerUnit = 1
+    timeCodesPerSecond = 60
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.5
+        float horizontalAperture = 0.5
+        float verticalAperture = 0.5
+        matrix4d xformOp:transform = ( (1, -0, 0, 0), (0, 0.7633863, -0.6459422, 0), (-0, 0.6459422, 0.7633863, 0), (0, 2.2, 2.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5.0
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-55, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, 0, 2), (2, 0, 2), (2, 0, -2), (-2, 0, -2)]
+        rel material:binding = </World/Looks/Matte>
+    }
+
+    def PointInstancer "Slats"
+    {
+        point3f[] positions.timeSamples = {
+            0: [(-0.9, 0.6, -0.3), (-0.6, 0.6, -0.3), (-0.3, 0.6, -0.3)],
+            32: [(-0.9, 0.6, -0.3), (-0.6, 0.6, -0.3), (-0.3, 0.6, -0.3)],
+            56: [(0.3, 0.6, -0.3), (0.6, 0.6, -0.3), (0.9, 0.6, -0.3)],
+        }
+        int[] protoIndices = [0, 0, 0]
+        rel prototypes = </World/Slats/Protos/Bar>
+
+        def Scope "Protos"
+        {
+            def Mesh "Bar" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                uniform token subdivisionScheme = "none"
+                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+                int[] faceVertexIndices = [0, 1, 2, 3, 4, 7, 6, 5, 0, 4, 5, 1, 1, 5, 6, 2, 2, 6, 7, 3, 3, 7, 4, 0]
+                point3f[] points = [(-0.06, 0, -0.8), (0.06, 0, -0.8), (0.06, 0, 0.8), (-0.06, 0, 0.8), (-0.06, 0.04, -0.8), (0.06, 0.04, -0.8), (0.06, 0.04, 0.8), (-0.06, 0.04, 0.8)]
+                rel material:binding = </World/Looks/Matte>
+            }
+        }
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Matte"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Matte/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.5, 0.5, 0.5)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+}

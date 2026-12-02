@@ -5,8 +5,12 @@ Python that has pxr and numpy (hython has both):
     python tools/lint_scenes.py a.usda b.usda
 
 A scene passes when:
-- its layer header holds valid test data (customLayerData's `orr`: see tools/render_karma.py);
-- it has one camera, whose aperture has the extent's aspect and which authors no exposure;
+- its layer header holds valid test data (customLayerData's `orr`: see tools/render_blender.py);
+- it has one camera, or for a shot the cameras its header names, each with an aperture of the
+  extent's aspect and no exposure authored, and each light a shot's events scale is a UsdLux
+  light other than a dome;
+- a shot runs at 60 time codes a second, as its layer states, and what it samples over time stays still outside the
+  motions its events declare, and is a PointInstancer's, which orr cooks to moving instances;
 - every color states its color space, as Karma reads a color without one as its rendering space
   where USD and orr read it as linear Rec.709;
 - every prim that binds a material applies MaterialBindingAPI, without which Karma ignores the
@@ -17,7 +21,7 @@ A scene passes when:
   polygon meshes (subdivisionScheme "none"), and no PointInstancer.
 
 It prints each failing scene's first problem and exits 1 if any scene failed.
-tools/render_karma.py runs these checks before it renders anything.
+tools/render_blender.py and tools/render_karma.py run these checks before they render anything.
 """
 
 import re
@@ -25,7 +29,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
 
 REPO = Path(__file__).resolve().parent.parent
 # The space USD takes a color without a color space to be in.
@@ -61,22 +65,31 @@ def read_header(path):
     extent = ints(header.get("extent"), 2)
     if extent is None or min(extent) < 1:
         raise SceneError(f"{scene_id}: extent is not 2 positive integers")
-    karma = header.get("karma")
-    if ("furnace" in header) == (karma is not None):
-        raise SceneError(f"{scene_id}: needs one of karma and furnace")
+    render = header.get("render")
+    if ("furnace" in header) == (render is not None):
+        raise SceneError(f"{scene_id}: needs one of render and furnace")
     furnace = header.get("furnace", 1.0)
     if type(furnace) not in (int, float) or not np.isfinite(furnace):
         raise SceneError(f"{scene_id}: furnace is not a number")
-    if karma is not None:
-        if not isinstance(karma, dict):
-            raise SceneError(f"{scene_id}: karma is not a dictionary")
-        spp, replicas = karma.get("spp"), karma.get("replicas")
+    if render is not None:
+        if not isinstance(render, dict):
+            raise SceneError(f"{scene_id}: render is not a dictionary")
+        spp, replicas = render.get("spp"), render.get("replicas")
         if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
             raise SceneError(
-                f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the "
+                f"{scene_id}: render needs spp >= 1 and replicas >= 2; the "
                 "convergence check compares at least 2"
             )
+    shot = read_shot(scene_id, header.get("shot"), render)
+    if render is not None and "moving_spp" in render:
+        moving_spp = render["moving_spp"]
+        if shot is None or type(moving_spp) is not int or not 1 <= moving_spp <= render["spp"]:
+            raise SceneError(
+                f"{scene_id}: render moving_spp is for a shot's moving frames, from 1 to its spp"
+            )
     regions = []
+    if shot and header.get("regions"):
+        raise SceneError(f"{scene_id}: a shot has no regions")
     if not isinstance(header.get("regions", {}), dict):
         raise SceneError(f"{scene_id}: regions is not a dictionary")
     for name, region in sorted(header.get("regions", {}).items()):
@@ -101,15 +114,152 @@ def read_header(path):
             raise SceneError(f"{what}: expect is not 1 or 3 finite numbers")
         expect = [float(v) for v in values]
         regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "karma": karma, "regions": regions}
+    return {"id": scene_id, "extent": extent, "render": render, "regions": regions, "shot": shot}
 
 
-def scene_camera(stage, extent):
-    """The scene's one camera."""
-    cameras = [p for p in stage.Traverse() if p.IsA(UsdGeom.Camera)]
-    if len(cameras) != 1:
-        raise SceneError(f"{stage.GetRootLayer().identifier}: {len(cameras)} cameras, not 1")
-    camera = UsdGeom.Camera(cameras[0])
+def read_shot(scene_id, shot, render):
+    """A shot's `shot` dictionary, its events in frame order; None for a still scene. orr checks
+    the frames each event needs around it."""
+    if shot is None:
+        return None
+    what = f"{scene_id} shot"
+    if not isinstance(shot, dict):
+        raise SceneError(f"{what}: not a dictionary")
+    if render is None:
+        raise SceneError(f"{what}: needs render, the settings each of its states renders with")
+    frames = shot.get("frames")
+    if type(frames) is not int or frames < 1:
+        raise SceneError(f"{what}: frames is not a positive integer")
+    camera = shot.get("camera")
+    if camera is not None and not (isinstance(camera, str) and Sdf.Path.IsValidPathString(camera)):
+        raise SceneError(f"{what}: camera is not a prim path")
+    try:
+        references = sorted(set(shot["references"]))
+    except (KeyError, TypeError):
+        references = []
+    if not references or not all(type(f) is int and 0 <= f < frames for f in references):
+        raise SceneError(f"{what}: references are not frames of the shot")
+    events = []
+    if not isinstance(shot.get("events"), dict) or not shot["events"]:
+        raise SceneError(f"{what}: events is not a dictionary of events")
+    for name, event in sorted(shot["events"].items()):
+        at = f"{what} event {name}"
+        if not isinstance(event, dict):
+            raise SceneError(f"{at}: not a dictionary")
+        frame, until = event.get("frame"), event.get("until")
+        if type(frame) is not int or not 0 <= frame < frames:
+            raise SceneError(f"{at}: frame is not a frame of the shot")
+        if until is not None and not (type(until) is int and frame < until < frames):
+            raise SceneError(f"{at}: until is not a frame after its frame")
+        light, scale = event.get("light"), event.get("scale")
+        if (light is None) != (scale is None):
+            raise SceneError(f"{at}: light and scale go together")
+        if light is not None and not (
+            isinstance(light, str)
+            and Sdf.Path.IsValidPathString(light)
+            and type(scale) in (int, float)
+            and np.isfinite(np.float32(scale))
+            and scale >= 0
+        ):
+            raise SceneError(f"{at}: light is not a prim path, or scale not a number of 0 or more")
+        cut = event.get("camera")
+        if cut is not None and not (isinstance(cut, str) and Sdf.Path.IsValidPathString(cut)):
+            raise SceneError(f"{at}: camera is not a prim path")
+        reset = event.get("reset", False)
+        if type(reset) is not bool:
+            raise SceneError(f"{at}: reset is not a bool")
+        if light is None and cut is None and not reset and until is None:
+            raise SceneError(f"{at}: changes nothing")
+        events.append(
+            {
+                "name": name,
+                "frame": frame,
+                "until": until,
+                "light": light,
+                # As orr reads it, an f32, so that every renderer and orr agree on its states.
+                "scale": None if scale is None else float(np.float32(scale)),
+                "camera": cut,
+                "reset": reset,
+            }
+        )
+    events.sort(key=lambda e: e["frame"])
+    shot = {"frames": frames, "camera": camera, "references": references, "events": events}
+    # Every frame is judged against a reference: one within a motion against its own, a still
+    # frame against a listed still frame of its state.
+    still = {state_key(shot, f) for f in references if not moving(shot, f)}
+    for f in range(frames):
+        if moving(shot, f) and f not in references:
+            raise SceneError(f"{what}: frame {f} moves and is not in references")
+        if not moving(shot, f) and state_key(shot, f) not in still:
+            raise SceneError(f"{what}: frame {f}'s state has no frame in references")
+    return shot
+
+
+def moving(shot, frame):
+    """Whether `frame` lies within a motion, between its first frame and its last."""
+    return any(e["until"] is not None and e["frame"] < frame < e["until"] for e in shot["events"])
+
+
+def state_key(shot, frame):
+    """What a still frame shows: the lights away from their authored emission, the camera, and
+    how many motions have come to rest."""
+    lights, camera = shot_state(shot, frame)
+    played = sum(1 for e in shot["events"] if e["until"] is not None and e["until"] <= frame)
+    changed = tuple(sorted((k, v) for k, v in lights.items() if v != 1.0))
+    return changed, camera, played
+
+
+def shot_state(shot, frame):
+    """The lights' scales by prim path and the camera (None: the shot's first) at `frame`."""
+    lights, camera = {}, None
+    for e in shot["events"]:
+        if e["frame"] > frame:
+            break
+        if e["light"] is not None:
+            lights[e["light"]] = e["scale"]
+        if e["camera"] is not None:
+            # A cut back to the camera the shot starts on returns to its state.
+            camera = None if e["camera"] == shot["camera"] else e["camera"]
+    return lights, camera
+
+
+def scene_cameras(stage, header):
+    """The scene's one camera, or a shot's cameras: the one it starts on, under None, and those
+    its events cut to, by path."""
+    cameras = {p.GetPath(): p for p in stage.Traverse() if p.IsA(UsdGeom.Camera)}
+    shot = header["shot"]
+    named = {}
+    if shot is None or shot["camera"] is None:
+        if len(cameras) != 1:
+            raise SceneError(f"{stage.GetRootLayer().identifier}: {len(cameras)} cameras, not 1")
+        named[None] = next(iter(cameras.values()))
+    else:
+        named[None] = cameras.get(Sdf.Path(shot["camera"]))
+    for e in shot["events"] if shot else []:
+        if e["camera"] is not None:
+            named[e["camera"]] = cameras.get(Sdf.Path(e["camera"]))
+    for name, prim in named.items():
+        if prim is None:
+            raise SceneError(f"{header['id']}: no camera {name or shot['camera']}")
+    return {name: check_camera(prim, header["extent"]) for name, prim in named.items()}
+
+
+def check_lights(stage, header):
+    """Each light a shot's events scale is a light orr samples: a UsdLux light other than a
+    dome, which orr lights the scene with as its environment."""
+    shot = header["shot"]
+    for e in shot["events"] if shot else []:
+        if e["light"] is None:
+            continue
+        prim = stage.GetPrimAtPath(e["light"])
+        if not prim or not prim.HasAPI(UsdLux.LightAPI) or prim.IsA(UsdLux.DomeLight):
+            raise SceneError(
+                f"{header['id']} event {e['name']}: {e['light']} is not a light other than a dome"
+            )
+
+
+def check_camera(prim, extent):
+    camera = UsdGeom.Camera(prim)
     width, height = camera.GetHorizontalApertureAttr().Get(), camera.GetVerticalApertureAttr().Get()
     if not all(type(v) in (int, float) and np.isfinite(v) and v > 0 for v in (width, height)):
         raise SceneError(f"{camera.GetPath()}: an aperture of {width} x {height}")
@@ -122,6 +272,53 @@ def scene_camera(stage, extent):
                 f"{camera.GetPath()}: {name} is authored; references are scene-referred"
             )
     return camera
+
+
+def check_motion(stage, header):
+    """A shot runs at 60 time codes a second, its frames' time codes. What it samples over time
+    is a PointInstancer's, and holds still through each still stretch of the shot: from frame 0
+    and after each motion an event declares, up to the next motion."""
+    shot = header["shot"]
+    sampled = [
+        attr
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies())
+        for attr in prim.GetAttributes()
+        if attr.GetNumTimeSamples() > 0
+    ]
+    if shot is None:
+        if sampled:
+            raise SceneError(f"{sampled[0].GetPath()}: samples time, in a scene that isn't a shot")
+        return
+    # orr poses frame f at time code f, 60 a second, whether or not anything moves.
+    if stage.GetTimeCodesPerSecond() != 60:
+        raise SceneError(
+            f"{header['id']}: {stage.GetTimeCodesPerSecond()} time codes a second, not 60"
+        )
+    for attr in sampled:
+        prim = attr.GetPrim()
+        if not prim.IsA(UsdGeom.PointInstancer):
+            raise SceneError(
+                f"{attr.GetPath()}: samples time on a {prim.GetTypeName()}; only a "
+                "PointInstancer's instances move"
+            )
+        held = None
+        for frame in range(shot["frames"]):
+            if moving(shot, frame):
+                held = None
+                continue
+            try:
+                value = np.asarray(attr.Get(frame), dtype=np.float64)
+            except (TypeError, ValueError):
+                raise SceneError(f"{attr.GetPath()}: samples values that aren't numbers") from None
+            if held is None:
+                held = value
+            # Interpolating between equal samples may round in the last place.
+            elif held.shape != value.shape or not np.allclose(
+                held, value, rtol=1e-6, atol=1e-6 * max(1.0, float(np.abs(held).max(initial=0)))
+            ):
+                raise SceneError(
+                    f"{attr.GetPath()}: changes at frame {frame}, outside every event's motion"
+                )
 
 
 def check_colors(stage):
@@ -342,11 +539,13 @@ def lint(path):
     except Tf.ErrorException as e:
         raise SceneError(f"{path}: {str(e).strip()}") from None
     header = read_header(path)
-    camera = scene_camera(stage, header["extent"])
+    cameras = scene_cameras(stage, header)
+    check_lights(stage, header)
+    check_motion(stage, header)
     check_colors(stage)
     check_bindings(stage)
-    check_regions(stage, camera, header)
-    return stage, camera, header
+    check_regions(stage, cameras[None], header)
+    return stage, cameras, header
 
 
 def is_scene(path):
