@@ -5,12 +5,28 @@ or later, which brings husk, pxr, OpenImageIO and numpy:
     hython tools/render_karma.py --stale scenes/calibration/*.usda
 
 A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
-`id`, `tags`, `extent` [width, height], either `karma` (`spp`, and `replicas`, at least 2) or
-`furnace` (a radiance every pixel reads, which needs no Karma reference, so the script skips
-it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
-[x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
-or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
-camera. The script renders nothing until every scene passes tools/lint_scenes.py's checks.
+`id`, `tags`, `extent` [width, height], either `render` (`spp`, and `replicas`, at least 2:
+the settings every renderer's references take) or `furnace` (a radiance every pixel reads,
+which needs no rendered reference, so the script skips it), and optional `regions`: one
+dictionary per region, named as an identifier, with `rect` [x0, y0, x1, y1] in pixels
+(top-left origin, half-open) and `expect`, a closed-form value of 1 or 3 numbers. Optional
+`gates` belong to orr and the script ignores them. A still scene has one camera, and a shot the
+cameras its header names. The script renders nothing until every scene passes
+tools/lint_scenes.py's checks.
+
+A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's
+module `tests/src/render/shot.rs` describes. Its reference is one per frame its `references`
+lists: the stage at that time code, from the camera the shot's events have cut to by then, with
+each light an event has scaled by then at that scale of its intensity. Each state passes the
+checks below, but a moving frame (one within a motion, which orr judges against its own
+reference) renders `render`'s optional `moving_spp` and needn't converge: orr takes a
+reference's noise out of the error it measures, so a noisier one costs it precision, not
+accuracy, and a motion's frames are many.
+Its replicas go into one multi-part `frames.exr`, a part per state and replica named
+`f<frame>.<k>`, state after state in frame order, so a release carries one file for the shot's
+frames. The rest of a state's files are named for its frame, `f<frame>.aovs.exr` and
+`f<frame>.<k>.usda`, beside one `sidecar.json` that lists the states in frame order, with
+`frames.exr` as its `replicas` and its parts' names as `parts`.
 
 Scenes live under `scenes/`, and each one's reference goes to the same path under
 `build/karma/`, with `.ref` for `.usda` (`build/karma/lights/point.ref/` for
@@ -81,7 +97,8 @@ from pathlib import Path
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
-from lint_scenes import AUTHORED_SPACE, SceneError, lint
+from lint_scenes import AUTHORED_SPACE, SceneError, lint, shot_state
+from lint_scenes import moving as is_moving
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdUtils
 
 REPO = Path(__file__).resolve().parent.parent
@@ -268,34 +285,38 @@ def seeds(replicas):
     return list(range(replicas))
 
 
-def outputs(k):
-    """Replica k's products: its beauty, and the AOVs with replica 0's."""
-    return {f"{k}.exr": [BEAUTY]} | ({"aovs.exr": AOVS} if k == 0 else {})
+def outputs(k, prefix=""):
+    """Replica k's products: its beauty, and the AOVs with replica 0's. A shot's state names
+    them with `prefix`, `f<frame>.`."""
+    return {f"{prefix}{k}.exr": [BEAUTY]} | ({f"{prefix}aovs.exr": AOVS} if k == 0 else {})
 
 
-def render_key(path, header, camera, lights, karma_version, matrix):
+def render_key(path, header, states, karma_version, matrix):
     """What a reference's pixels depend on, hashed: see the module's doc."""
     key = scene_digest(path)
-    # Replica 0's layer holds the settings, the render vars and the light overrides. Its path
-    # to the scene, hashed above, says only where the reference is written.
-    settings = settings_layer(
-        reference_dir(path) / "0.usda",
-        path,
-        camera,
-        header["extent"],
-        header["karma"]["spp"],
-        outputs(0),
-        lights,
-    )
-    settings.subLayerPaths.clear()
-    key.update(settings.ExportToString().encode())
+    # Replica 0's layer of each state holds the settings, the render vars and the light
+    # overrides. Its path to the scene, hashed above, says only where the reference is written.
+    for state in states:
+        settings = settings_layer(
+            reference_dir(path) / "0.usda",
+            path,
+            state["camera"],
+            header["extent"],
+            state["spp"],
+            outputs(0, state["prefix"]),
+            state["lights"],
+        )
+        settings.subLayerPaths.clear()
+        key.update(settings.ExportToString().encode())
     inputs = {
-        "seeds": seeds(header["karma"]["replicas"]),
+        "seeds": seeds(header["render"]["replicas"]),
         "husk": HUSK_FLAGS,
         "rendering_space": RENDERING_SPACE,
         "to_rendering_space": np.round(matrix, 6).tolist(),
         "karma_version": karma_version,
     }
+    if header["shot"] is not None:
+        inputs["frames"] = header["shot"]["references"]
     key.update(json.dumps(inputs, sort_keys=True).encode())
     key.update(dependencies_digest(path).encode())
     return key.hexdigest()
@@ -429,6 +450,9 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
     overrides, for husk to read from `path`. `outputs` maps each product's file name to its
     render vars."""
     layer = Sdf.Layer.CreateAnonymous(".usda")
+    # The scene's rate, which otherwise USD's fallback of 24 would scale the scene's time codes
+    # by, so that `--frame f` renders time code f.
+    layer.timeCodesPerSecond = Sdf.Layer.FindOrOpen(str(scene)).timeCodesPerSecond
     layer.subLayerPaths.append(os.path.relpath(scene, path.parent).replace(os.sep, "/"))
     render = Sdf.PrimSpec(layer, "Render", Sdf.SpecifierDef, "Scope")
     settings = Sdf.PrimSpec(render, "Settings", Sdf.SpecifierDef, "RenderSettings")
@@ -499,6 +523,42 @@ def rewrite_exr(path, colors):
     os.replace(tmp, path)
 
 
+def pack_exr(path, files):
+    """Writes `files`, each a single-part EXR, as the parts of one EXR, named as `files` maps
+    them, and deletes them."""
+    images = []
+    for file in files:
+        image = oiio.ImageBuf(str(file))
+        if not image.read(subimage=0, miplevel=0, force=True):
+            fail(f"{file}: {image.geterror()}")
+        images.append(image)
+    specs = []
+    for image, name in zip(images, files.values()):
+        spec = image.spec()
+        for attribute in [a.name for a in spec.extra_attribs if a.name not in EXR_ATTRIBUTES]:
+            spec.erase_attribute(attribute)
+        # An empty DateTime keeps OpenImageIO from stamping the time of this write.
+        spec.attribute("DateTime", "")
+        spec.attribute("oiio:subimagename", name)
+        specs.append(spec)
+    tmp = path.with_suffix(".tmp.exr")
+    output = oiio.ImageOutput.create(str(tmp))
+    if output is None:
+        fail(f"{tmp}: {oiio.geterror()}")
+    if not output.open(str(tmp), tuple(specs)):
+        fail(f"{tmp}: {output.geterror()}")
+    for part, (image, spec) in enumerate(zip(images, specs)):
+        if part > 0 and not output.open(str(tmp), spec, "AppendSubimage"):
+            fail(f"{tmp}: {output.geterror()}")
+        if not output.write_image(image.get_pixels(spec.format)):
+            fail(f"{tmp}: {output.geterror()}")
+    if not output.close():
+        fail(f"{tmp}: {output.geterror()}")
+    os.replace(tmp, path)
+    for file in files:
+        file.unlink()
+
+
 def read_rgb(path):
     image = oiio.ImageInput.open(str(path))
     if image is None:
@@ -522,8 +582,9 @@ def mean_and_noise(images, y0, y1, x0, x1):
     return block.mean(axis=(0, 1, 2)), np.sqrt(block.var(axis=0, ddof=1).mean(axis=(0, 1)) / n)
 
 
-def check(images, regions, matrix):
-    """The reference's checks, as the module's doc states them."""
+def check(images, regions, matrix, converge=True):
+    """The reference's checks, as the module's doc states them; `converge` false leaves out
+    convergence, for a shot's moving frame."""
     finite = all(np.isfinite(im).all() for im in images)
     distinct = all(
         not np.array_equal(a, b, equal_nan=True)
@@ -575,7 +636,7 @@ def check(images, regions, matrix):
 
     converged = noise_rms <= NOISE_RMS and noise_max <= NOISE_MAX
     return {
-        "passed": distinct and converged and all(r["passed"] for r in results),
+        "passed": distinct and (converged or not converge) and all(r["passed"] for r in results),
         "finite": finite,
         "distinct": distinct,
         "black": False,
@@ -609,21 +670,66 @@ def replace(done, out):
     shutil.rmtree(old, ignore_errors=True)
 
 
+def states(stage, header, cameras, lights):
+    """What Karma renders: the scene, or each state of a shot. Each has its frame (None for a
+    still scene's default time), its files' prefix, its camera's path and its light overrides:
+    `lights`, with the intensity of each light the shot has scaled by then scaled."""
+    shot = header["shot"]
+    spp = header["render"]["spp"]
+    if shot is None:
+        return [
+            {
+                "frame": None,
+                "prefix": "",
+                "camera": cameras[None].GetPath(),
+                "lights": lights,
+                "moving": False,
+                "spp": spp,
+            }
+        ]
+    result = []
+    for frame in shot["references"]:
+        scales, camera = shot_state(shot, frame)
+        overrides = {p: dict(attrs) for p, attrs in lights.items()}
+        moving = is_moving(shot, frame)
+        for path, scale in scales.items():
+            prim = stage.GetPrimAtPath(path)
+            if not prim or Sdf.Path(path) not in overrides:
+                fail(f"{header['id']}: {path}, which an event scales, is no light")
+            attrs = overrides[Sdf.Path(path)]
+            if "inputs:intensity" in attrs:
+                intensity = attrs["inputs:intensity"][1]
+            else:
+                intensity = UsdLux.LightAPI(prim).GetIntensityAttr().Get()
+            attrs["inputs:intensity"] = (Sdf.ValueTypeNames.Float, float(intensity * scale))
+        result.append(
+            {
+                "frame": frame,
+                "prefix": f"f{frame}.",
+                "camera": cameras[camera].GetPath(),
+                "lights": overrides,
+                "scales": scales,
+                "moving": moving,
+                "spp": header["render"].get("moving_spp", spp) if moving else spp,
+            }
+        )
+    return result
+
+
 def prepare(scene, karma_version, matrix):
-    """The scene's header, camera, light overrides and render key, once tools/lint_scenes.py's
-    checks pass."""
-    stage, camera, header = lint(scene)
-    if header["karma"] is None:
-        return header, None, None, None
-    camera = camera.GetPath()
-    lights = light_overrides(stage)
-    return header, camera, lights, render_key(scene, header, camera, lights, karma_version, matrix)
+    """The scene's header, what Karma renders of it (`states`) and its render key, once
+    tools/lint_scenes.py's checks pass."""
+    stage, cameras, header = lint(scene)
+    if header["render"] is None:
+        return header, None, None
+    rendered = states(stage, header, cameras, light_overrides(stage))
+    return header, rendered, render_key(scene, header, rendered, karma_version, matrix)
 
 
 def stale(scene, karma_version, matrix):
     """Whether the scene's Karma reference is missing a file, made from other inputs, or
     checked against other regions or criteria."""
-    header, _, _, key = prepare(scene, karma_version, matrix)
+    header, _, key = prepare(scene, karma_version, matrix)
     if key is None:
         return False
     try:
@@ -631,7 +737,8 @@ def stale(scene, karma_version, matrix):
     except (OSError, ValueError):
         return True
     try:
-        files = [*sidecar["replicas"], sidecar["aovs"]["file"]]
+        aovs = [s["aovs"] for s in sidecar["states"]] if "states" in sidecar else [sidecar["aovs"]]
+        files = [*sidecar["replicas"], *(a["file"] for a in aovs)]
         present = all((reference_dir(scene) / f).is_file() for f in files)
     except (KeyError, TypeError):
         return True
@@ -644,12 +751,12 @@ def stale(scene, karma_version, matrix):
 
 
 def render(scene, prepared, husk, ocio_path, matrix, provenance):
-    header, camera, lights, key = prepared
+    header, rendered, key = prepared
     scene_id, extent = header["id"], header["extent"]
     if key is None:
         print(f"{scene_id}: a furnace scene, which has no Karma reference")
         return True
-    spp, replicas = header["karma"]["spp"], header["karma"]["replicas"]
+    spp, replicas = header["render"]["spp"], header["render"]["replicas"]
 
     # Rendered beside the reference it replaces, which stays until this one passes.
     done = reference_dir(scene)
@@ -657,27 +764,63 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
 
-    seconds = []
-    for k, seed in enumerate(seeds(replicas)):
-        layer = out / f"{k}.usda"
-        settings_layer(layer, scene, camera, extent, spp, outputs(k), lights).Export(str(layer))
-        command = [
-            str(husk),
-            *HUSK_FLAGS,
-            "--lock-random",
-            str(seed),
-            "--no-mplay",
-            "--verbose",
-            "1",
-            str(layer),
-        ]
-        start = time.monotonic()
-        subprocess.run(command, check=True, cwd=out, env=os.environ | {"OCIO": str(ocio_path)})
-        seconds.append(time.monotonic() - start)
-        rewrite_exr(out / f"{k}.exr", {BEAUTY[0]: True})
-        if k == 0:
-            rewrite_exr(out / "aovs.exr", {v[0]: v[3].startswith("color") for v in AOVS})
-        print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
+    results = []
+    for state in rendered:
+        prefix, what = state["prefix"], scene_id
+        if state["frame"] is not None:
+            what = f"{scene_id} frame {state['frame']}"
+        frame_flags = [] if state["frame"] is None else ["--frame", str(state["frame"])]
+        seconds = []
+        for k, seed in enumerate(seeds(replicas)):
+            layer = out / f"{prefix}{k}.usda"
+            settings_layer(
+                layer,
+                scene,
+                state["camera"],
+                extent,
+                state["spp"],
+                outputs(k, prefix),
+                state["lights"],
+            ).Export(str(layer))
+            command = [
+                str(husk),
+                *HUSK_FLAGS,
+                *frame_flags,
+                "--lock-random",
+                str(seed),
+                "--no-mplay",
+                "--verbose",
+                "1",
+                str(layer),
+            ]
+            start = time.monotonic()
+            subprocess.run(command, check=True, cwd=out, env=os.environ | {"OCIO": str(ocio_path)})
+            seconds.append(time.monotonic() - start)
+            rewrite_exr(out / f"{prefix}{k}.exr", {BEAUTY[0]: True})
+            if k == 0:
+                aov_colors = {v[0]: v[3].startswith("color") for v in AOVS}
+                rewrite_exr(out / f"{prefix}aovs.exr", aov_colors)
+            print(f"{what}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s")
+        files = [f"{prefix}{k}.exr" for k in range(replicas)]
+        images = [read_rgb(out / f) for f in files]
+        result = {
+            "render_seconds": seconds,
+            "replicas": files,
+            "aovs": {"file": f"{prefix}aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
+            "light_overrides": {
+                str(p): {name: value for name, (_, value) in attrs.items()}
+                for p, attrs in state["lights"].items()
+            },
+            "checks": check(images, header["regions"], matrix, converge=not state["moving"]),
+        }
+        if state["frame"] is not None:
+            result = {
+                "frame": state["frame"],
+                "spp": state["spp"],
+                "camera": str(state["camera"]),
+                "light_scales": state["scales"],
+            } | result
+        results.append(result)
 
     sidecar = {
         "scene": scene_id,
@@ -689,29 +832,38 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
         "extent": extent,
         "spp": spp,
         "seeds": seeds(replicas),
-        "render_seconds": seconds,
-        "replicas": [f"{k}.exr" for k in range(replicas)],
-        "aovs": {"file": "aovs.exr", "replica": 0, "planes": [v[0] for v in AOVS]},
+        "replicas": [f for r in results for f in r["replicas"]],
         "settings": {name: value for name, (_, value) in SETTINGS.items()}
         | {"karma:global:pathtracedsamples": spp},
         "husk_flags": HUSK_FLAGS,
-        "light_overrides": {
-            str(p): {name: value for name, (_, value) in attrs.items()}
-            for p, attrs in lights.items()
-        },
         "chromaticities": REC2020,
-    } | provenance
-    images = [read_rgb(out / f) for f in sidecar["replicas"]]
-    checks = sidecar["checks"] = check(images, header["regions"], matrix)
+    }
+    if header["shot"] is None:
+        (result,) = results
+        sidecar |= {k: result[k] for k in ("render_seconds", "aovs", "light_overrides", "checks")}
+    else:
+        parts = {
+            out / f: f"f{r['frame']}.{k}" for r in results for k, f in enumerate(r.pop("replicas"))
+        }
+        pack_exr(out / "frames.exr", parts)
+        sidecar["replicas"] = ["frames.exr"]
+        sidecar["parts"] = list(parts.values())
+        sidecar["states"] = results
+        sidecar["checks"] = {"passed": all(r["checks"]["passed"] for r in results)}
+    sidecar |= provenance
     (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
-    if not checks["passed"]:
-        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
+    if not sidecar["checks"]["passed"]:
+        failed = [r for r in results if not r["checks"]["passed"]]
+        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps([r['checks'] for r in failed])}")
         return False
     replace(done, out)
-    print(
-        f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
-        "the worst tile"
-    )
+    for r in results:
+        what = scene_id if "frame" not in r else f"{scene_id} frame {r['frame']}"
+        checks = r["checks"]
+        print(
+            f"{what}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
+            "the worst tile"
+        )
     return True
 
 

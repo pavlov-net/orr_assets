@@ -1,12 +1,14 @@
-"""Publishes the scenes and their Karma references as a GitHub release that orr's render tests
-pin. Run it with hython, as tools/render_karma.py, from a clean checkout of a commit that is on
-GitHub, once every Karma scene's reference is rendered and current:
+"""Publishes the scenes and their references as a GitHub release that orr's render tests
+pin. Run it with hython, as tools/render.py, from a clean checkout of a commit that is on
+GitHub, once tools/render.py has rendered every scene's reference with its renderer:
 
-    hython tools/release.py              # tag render-YYYY.MM.DD, today's date
-    hython tools/release.py --tag render-2026.12.01.2
+    hython tools/release.py              # tag render-YYYY.MM.DD, or .1, .2... if taken today
+    hython tools/release.py --tag render-2026.12.01.1
     hython tools/release.py --dry-run    # lay the release out under build/release/ only
 
-It picks the scenes tools/write_playlists.py does and lays the release out as the playlists'
+It checks each reference current with its renderer's script, as `tools/render.py --stale`
+does, which needs Blender and, for a scene tools/render.py gives Karma, hython. It picks the
+scenes and references tools/write_playlists.py does and lays the release out as the playlists'
 own tree in `build/release/<tag>/`: `quick.toml` and `complete.toml` at its root, and each
 scene's files under its name, so `lights/rect` has `lights/rect/rect.usda`, `0.exr`, `1.exr`
 and `sidecar.json`. A file the stage reads (a texture, a sublayer) keeps its path relative to
@@ -29,19 +31,22 @@ in to an account that can write releases here.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import OpenImageIO as oiio
-from lint_scenes import SceneError
 from pxr import Sdf, UsdUtils
-from render_karma import EXR_ATTRIBUTES, REPO, git, husk_version, rendering_config, stale
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import render
+from render_karma import EXR_ATTRIBUTES, REPO, git
 from write_playlists import playlists, string
 
 GITHUB = "pavlov-net/orr_assets"
@@ -97,9 +102,9 @@ def layout(entries):
 
 
 def extra_exr_attributes(path):
-    """The header attributes of the EXR at `path` beyond those render_karma.py keeps, other than
-    those OpenImageIO makes up as it reads: husk's record of the host, the user and local paths,
-    if render_karma.py didn't strip it."""
+    """The header attributes of the EXR at `path` beyond those the render scripts keep, other than
+    those OpenImageIO makes up as it reads: a renderer's record of the time, the host, the user
+    or local paths, if a script didn't strip it."""
     image = oiio.ImageBuf(str(path))
     found = set()
     for part in range(max(image.nsubimages, 1)):
@@ -110,6 +115,23 @@ def extra_exr_attributes(path):
         names = {a.name for a in image.spec().extra_attribs}
         found |= {n for n in names - EXR_ATTRIBUTES if not n.startswith(("oiio:", "openexr:"))}
     return found
+
+
+def renderers(entries):
+    """What rendered the references of `entries`, from their sidecars, such as `Blender 5.4.0
+    (a1b2c3d4e5f6) Cycles`."""
+    found = set()
+    for e in entries:
+        if e.sidecar is None:
+            continue
+        sidecar = json.loads(e.sidecar.read_text(encoding="utf-8"))
+        if "blender_version" in sidecar:
+            found.add(f"Blender {sidecar['blender_version']} ({sidecar['blender_build']}) Cycles")
+        elif "karma_version" in sidecar:
+            found.add(f"Karma {sidecar['karma_version']}")
+        else:
+            fail(f"{e.sidecar} doesn't say what rendered it")
+    return sorted(found)
 
 
 def sha256(path):
@@ -133,36 +155,47 @@ def found(api_path):
     return run.returncode == 0
 
 
+def taken(tag):
+    """Whether `tag` names a release, a draft or a tag left from a deleted release: a new
+    release would get its commit, or gh would act on the old draft."""
+    return found(f"git/ref/tags/{tag}") or release("view", tag, check=False, quiet=True)
+
+
+def free_tag(day, check):
+    """`day`'s first tag no release has taken, `day` then `day.1`, `day.2`...; `day` itself
+    where `check` is off."""
+    tag, n = day, 0
+    while check and taken(tag):
+        n += 1
+        tag = f"{day}.{n}"
+    return tag
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--tag", default=time.strftime("render-%Y.%m.%d"))
+    parser.add_argument("--tag", help="the release's tag; by default today's first free one")
     parser.add_argument("--dry-run", action="store_true", help="lay the release out, publish none")
     args = parser.parse_args()
 
     if not args.dry_run and git("status", "--porcelain", "--", "scenes", "tools"):
         fail("scenes/ or tools/ has changes that aren't committed, which the release wouldn't name")
+    if args.tag is None:
+        args.tag = free_tag(time.strftime("render-%Y.%m.%d"), check=not args.dry_run)
     if not TAG.fullmatch(args.tag):
         fail(f"tag {args.tag} isn't render-YYYY.MM.DD or render-YYYY.MM.DD.N")
     commit = git("rev-parse", "HEAD")
     if not args.dry_run:
         if not found(f"commits/{commit}"):
             fail(f"{commit} isn't on GitHub; push it first")
-        # A release, a draft or a tag left from a deleted release: the new one would get its
-        # commit, or gh would act on the old draft.
-        if found(f"git/ref/tags/{args.tag}") or release("view", args.tag, check=False, quiet=True):
+        if taken(args.tag):
             fail(f"{args.tag} is taken; pass another --tag")
     lists = playlists()
 
-    # Every scene must pass the linter, and every Karma scene's reference must be current.
-    _, version = husk_version()
-    with tempfile.TemporaryDirectory() as directory:
-        _, _, matrix = rendering_config(directory)
-    try:
-        old = [e.stage for e in lists["complete"] if stale(e.stage, version, matrix)]
-    except SceneError as e:
-        fail(str(e))
+    # Every scene must pass the linter, and every rendered scene's reference must be current.
+    old = render.stale([e.stage for e in lists["complete"]])
     if old:
-        fail("these references are missing or stale; render them first: " + " ".join(map(str, old)))
+        names = " ".join(render.name(s) for group in old.values() for s in group)
+        fail(f"these references are missing or stale; render them with render.py first: {names}")
 
     scenes, sources = layout(lists["complete"])
     for path, source in sources.items():
@@ -194,7 +227,8 @@ def main():
         return
 
     notes = (
-        f"Scenes and Karma references from {GITHUB}@{commit}, rendered by Karma {version}. "
+        f"Scenes and references from {GITHUB}@{commit}, rendered by "
+        f"{', '.join(renderers(lists['complete']))}. "
         f"quick.toml lists {len(lists['quick'])} scenes and complete.toml "
         f"{len(lists['complete'])}; every other asset is named by its sha256."
     )
