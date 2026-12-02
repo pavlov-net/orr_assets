@@ -9,7 +9,7 @@ A scene passes when:
 - it has one camera, or for a shot the cameras its header names, each with an aperture of the
   extent's aspect and no exposure authored, and each light a shot's events scale is a UsdLux
   light other than a dome;
-- a shot runs at 60 time codes a second, and what it samples over time stays still outside the
+- a shot runs at 60 time codes a second, as its layer states, and what it samples over time stays still outside the
   motions its events declare, and is a PointInstancer's, which orr cooks to moving instances;
 - every color states its color space, as Karma reads a color without one as its rendering space
   where USD and orr read it as linear Rec.709;
@@ -216,7 +216,8 @@ def shot_state(shot, frame):
         if e["light"] is not None:
             lights[e["light"]] = e["scale"]
         if e["camera"] is not None:
-            camera = e["camera"]
+            # A cut back to the camera the shot starts on returns to its state.
+            camera = None if e["camera"] == shot["camera"] else e["camera"]
     return lights, camera
 
 
@@ -286,7 +287,8 @@ def check_motion(stage, header):
         if sampled:
             raise SceneError(f"{sampled[0].GetPath()}: samples time, in a scene that isn't a shot")
         return
-    if sampled and stage.GetTimeCodesPerSecond() != 60:
+    # orr poses frame f at time code f, 60 a second, whether or not anything moves.
+    if stage.GetTimeCodesPerSecond() != 60:
         raise SceneError(
             f"{header['id']}: {stage.GetTimeCodesPerSecond()} time codes a second, not 60"
         )

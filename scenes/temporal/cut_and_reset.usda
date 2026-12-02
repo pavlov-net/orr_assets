@@ -32,6 +32,7 @@
     doc = """D09: the Cornell Box cut from its published camera to a close-up of the short block at frame 32, then at frame 72 its ceiling light dims to a quarter with a reset of the lighting history, as an application resets it when its world changes at once.
 Geometry, light and camera: https://www.graphics.cornell.edu/online/box/data.html (millimeters, here meters; the light 0.1 mm under the ceiling). Reflectances and light radiance: Benedikt Bitterli's public-domain Cornell Box (https://benedikt-bitterli.me/resources/, as in Tungsten's data/example-scenes/cornell-box/scene.json), read as linear Rec.709. The close-up camera is this scene's own."""
     metersPerUnit = 1
+    timeCodesPerSecond = 60
     upAxis = "Y"
 )
 

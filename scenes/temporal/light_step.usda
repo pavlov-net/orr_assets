@@ -31,6 +31,7 @@
     doc = """D02: the Cornell Box's ceiling light steps to 10 times its intensity at frame 32 and back at frame 72. The ceiling and the upper walls see the light only through a bounce, so their step comes through indirect light alone; after the step back the box is as at frame 0.
 Geometry, light and camera: https://www.graphics.cornell.edu/online/box/data.html (millimeters, here meters; the light 0.1 mm under the ceiling). Reflectances and light radiance: Benedikt Bitterli's public-domain Cornell Box (https://benedikt-bitterli.me/resources/, as in Tungsten's data/example-scenes/cornell-box/scene.json), read as linear Rec.709."""
     metersPerUnit = 1
+    timeCodesPerSecond = 60
     upAxis = "Y"
 )
 
