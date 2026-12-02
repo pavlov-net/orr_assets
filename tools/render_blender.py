@@ -8,7 +8,7 @@ pxr, OpenImageIO, PyOpenColorIO and numpy:
         --stale scenes/calibration/*.usda
 
 Scenes and their test data are render_karma.py's, and so are the checks, the replicas and their
-seeds: each scene's `karma` settings (`spp`, `replicas`) say how much to render, and a furnace
+seeds: each scene's `render` settings (`spp`, `replicas`) say how much to render, and a furnace
 scene has no reference. `--device` picks Cycles' device: OPTIX (the default), CUDA, HIP, METAL,
 ONEAPI or CPU. Each reference goes to the scene's path under `build/blender/`, with `.ref` for
 `.usda`: `0.exr`, `1.exr`, ... and `sidecar.json`, laid out and checked as Karma's, and kept in
@@ -21,7 +21,7 @@ criteria, and renders nothing. Every scene must pass tools/lint_scenes.py's chec
 
 A temporal shot renders as render_karma.py renders it: a state per frame its `references`
 lists, at that frame, from the camera the shot's events have cut to by then, with each light an
-event has scaled by then at that scale of its energy; a moving frame at `karma`'s `moving_spp`,
+event has scaled by then at that scale of its energy; a moving frame at `render`'s `moving_spp`,
 without the convergence check. Its replicas are packed into one `frames.exr`, a part per state
 and replica named `f<frame>.<k>`, beside the sidecar, which lists the states. Blender's importer
 rereads a PointInstancer's time-sampled positions at the frame it renders; the script checks the
@@ -506,6 +506,8 @@ class OrrImport(bpy.types.USDHook):
     bl_idname = "orr_import"
     bl_label = "orr reference"
     built = None
+    # Whether ready() has registered it.
+    registered = False
 
     @staticmethod
     def on_import(context):
@@ -651,6 +653,15 @@ def build(path, cameras, extent, spp, device):
     return scene, built, {"cameras": objects, "lights": lights, "ids": ids}
 
 
+def ready():
+    """Readies Blender to import scenes as the script does."""
+    if bpy.app.version < (5, 4, 0):
+        fail(f"Blender {bpy.app.version_string} has no OpenPBR BSDF; it needs 5.4 or later")
+    if not OrrImport.registered:
+        bpy.utils.register_class(OrrImport)
+        OrrImport.registered = True
+
+
 def blender_version():
     return {"version": bpy.app.version_string, "build": bpy.app.build_hash.decode()}
 
@@ -658,7 +669,7 @@ def blender_version():
 def states(header):
     """What the script renders: the scene, or each state of a shot, by its frame (None for a
     still scene), its camera (None for the shot's first), its lights' scales and its spp."""
-    shot, spp = header["shot"], header["karma"]["spp"]
+    shot, spp = header["shot"], header["render"]["spp"]
     if shot is None:
         return [{"frame": None, "camera": None, "scales": {}, "moving": False, "spp": spp}]
     result = []
@@ -671,7 +682,7 @@ def states(header):
                 "camera": camera,
                 "scales": scales,
                 "moving": not still,
-                "spp": spp if still else header["karma"].get("moving_spp", spp),
+                "spp": spp if still else header["render"].get("moving_spp", spp),
             }
         )
     return result
@@ -683,9 +694,9 @@ def render_key(path, header, built):
     inputs = {
         "built": built,
         "settings": SETTINGS,
-        "spp": header["karma"]["spp"],
+        "spp": header["render"]["spp"],
         "extent": header["extent"],
-        "seeds": seeds(header["karma"]["replicas"]),
+        "seeds": seeds(header["render"]["replicas"]),
         "rendering_space": RENDERING_SPACE,
         "blender": blender_version(),
         "ocio": ocio_config().getCacheID(),
@@ -701,10 +712,10 @@ def prepare(scene_path, device):
     """The scene's header, Blender scene, what the script set in it and its render key, once
     tools/lint_scenes.py's checks pass. None for a furnace scene."""
     stage, cameras, header = lint(scene_path)
-    if header["karma"] is None:
+    if header["render"] is None:
         return header, None, None, None
     scene, built, objects = build(
-        scene_path, cameras, header["extent"], header["karma"]["spp"], device
+        scene_path, cameras, header["extent"], header["render"]["spp"], device
     )
     prepared = {"stage": stage, "scene": scene, "objects": objects}
     return header, prepared, built, render_key(scene_path, header, built)
@@ -760,7 +771,7 @@ def render(scene_path, device, provenance):
         print(f"{scene_id}: a furnace scene, which has no reference")
         return True
     scene, objects = prepared["scene"], prepared["objects"]
-    replicas = header["karma"]["replicas"]
+    replicas = header["render"]["replicas"]
 
     done = reference_dir(scene_path, RENDERER)
     out = done.with_name(done.name + ".partial")
@@ -774,6 +785,8 @@ def render(scene_path, device, provenance):
             scene.frame_set(frame)
             check_instances(prepared["stage"], objects["ids"], frame)
             scene.camera = objects["cameras"][state["camera"]]
+            if unknown := set(state["scales"]) - set(objects["lights"]):
+                fail(f"{scene_id}: events scale {sorted(unknown)}, which are no lights it built")
             for light, obj in objects["lights"].items():
                 energy = built["lights"][light]["energy"] * state["scales"].get(light, 1.0)
                 assign(obj.data, "energy", energy)
@@ -806,7 +819,7 @@ def render(scene_path, device, provenance):
             } | result
         results.append(result)
 
-    spp = header["karma"]["spp"]
+    spp = header["render"]["spp"]
     sidecar = {
         "scene": scene_id,
         "oracle": RENDERER,
@@ -860,9 +873,7 @@ def main():
     parser.add_argument("--device", choices=DEVICES, default="OPTIX")
     parser.add_argument("scenes", nargs="+", type=Path)
     args = parser.parse_args(argv)
-    if bpy.app.version < (5, 4, 0):
-        fail(f"Blender {bpy.app.version_string} has no OpenPBR BSDF; it needs 5.4 or later")
-    bpy.utils.register_class(OrrImport)
+    ready()
     scenes = [scene.resolve() for scene in args.scenes]
     if args.stale:
         for scene in scenes:

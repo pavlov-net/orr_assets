@@ -5,19 +5,19 @@ or later, which brings husk, pxr, OpenImageIO and numpy:
     hython tools/render_karma.py --stale scenes/calibration/*.usda
 
 A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
-`id`, `tags`, `extent` [width, height], either `karma` (`spp`, and `replicas`, at least 2) or
-`furnace` (a radiance every pixel reads, which needs no Karma reference, so the script skips
-it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
+`id`, `tags`, `extent` [width, height], either `render` (`spp`, and `replicas`, at least 2:
+the settings every renderer's references take) or `furnace` (a radiance every pixel reads,
+which needs no rendered reference, so the script skips it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
 [x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
 or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
 camera. The script renders nothing until every scene passes tools/lint_scenes.py's checks.
 
-A Karma scene may be a temporal shot, with a `shot` dictionary that orr's module
+A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's module
 `tests/src/render/shot.rs` describes. Its reference is one per frame its `references` lists: the
 stage at that time code, from the camera the shot's events have cut to by then, with each light
 an event has scaled by then at that scale of its intensity. Each state passes the checks below,
 but a moving frame (one within a motion, which orr judges against its own reference) renders
-`karma`'s optional `moving_spp` and needn't converge: orr takes a reference's noise out of the
+`render`'s optional `moving_spp` and needn't converge: orr takes a reference's noise out of the
 error it measures, so a noisier one costs it precision, not accuracy, and a motion's frames are
 many.
 Its replicas go into one multi-part `frames.exr`, a part per state and replica named
@@ -307,7 +307,7 @@ def render_key(path, header, states, karma_version, matrix):
         settings.subLayerPaths.clear()
         key.update(settings.ExportToString().encode())
     inputs = {
-        "seeds": seeds(header["karma"]["replicas"]),
+        "seeds": seeds(header["render"]["replicas"]),
         "husk": HUSK_FLAGS,
         "rendering_space": RENDERING_SPACE,
         "to_rendering_space": np.round(matrix, 6).tolist(),
@@ -666,7 +666,7 @@ def states(stage, header, cameras, lights):
     still scene's default time), its files' prefix, its camera's path and its light overrides:
     `lights`, with the intensity of each light the shot has scaled by then scaled."""
     shot = header["shot"]
-    spp = header["karma"]["spp"]
+    spp = header["render"]["spp"]
     if shot is None:
         return [
             {
@@ -701,7 +701,7 @@ def states(stage, header, cameras, lights):
                 "lights": overrides,
                 "scales": scales,
                 "moving": moving,
-                "spp": header["karma"].get("moving_spp", spp) if moving else spp,
+                "spp": header["render"].get("moving_spp", spp) if moving else spp,
             }
         )
     return result
@@ -711,7 +711,7 @@ def prepare(scene, karma_version, matrix):
     """The scene's header, what Karma renders of it (`states`) and its render key, once
     tools/lint_scenes.py's checks pass."""
     stage, cameras, header = lint(scene)
-    if header["karma"] is None:
+    if header["render"] is None:
         return header, None, None
     rendered = states(stage, header, cameras, light_overrides(stage))
     return header, rendered, render_key(scene, header, rendered, karma_version, matrix)
@@ -747,7 +747,7 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
     if key is None:
         print(f"{scene_id}: a furnace scene, which has no Karma reference")
         return True
-    spp, replicas = header["karma"]["spp"], header["karma"]["replicas"]
+    spp, replicas = header["render"]["spp"], header["render"]["replicas"]
 
     # Rendered beside the reference it replaces, which stays until this one passes.
     done = reference_dir(scene)

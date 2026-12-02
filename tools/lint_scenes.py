@@ -5,9 +5,10 @@ Python that has pxr and numpy (hython has both):
     python tools/lint_scenes.py a.usda b.usda
 
 A scene passes when:
-- its layer header holds valid test data (customLayerData's `orr`: see tools/render_karma.py);
+- its layer header holds valid test data (customLayerData's `orr`: see tools/render_blender.py);
 - it has one camera, or for a shot the cameras its header names, each with an aperture of the
-  extent's aspect and no exposure authored;
+  extent's aspect and no exposure authored, and each light a shot's events scale is a UsdLux
+  light other than a dome;
 - a shot runs at 60 time codes a second, and what it samples over time stays still outside the
   motions its events declare, and is a PointInstancer's, which orr cooks to moving instances;
 - every color states its color space, as Karma reads a color without one as its rendering space
@@ -20,7 +21,7 @@ A scene passes when:
   polygon meshes (subdivisionScheme "none"), and no PointInstancer.
 
 It prints each failing scene's first problem and exits 1 if any scene failed.
-tools/render_karma.py runs these checks before it renders anything.
+tools/render_blender.py and tools/render_karma.py run these checks before they render anything.
 """
 
 import re
@@ -28,7 +29,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
 
 REPO = Path(__file__).resolve().parent.parent
 # The space USD takes a color without a color space to be in.
@@ -64,27 +65,27 @@ def read_header(path):
     extent = ints(header.get("extent"), 2)
     if extent is None or min(extent) < 1:
         raise SceneError(f"{scene_id}: extent is not 2 positive integers")
-    karma = header.get("karma")
-    if ("furnace" in header) == (karma is not None):
-        raise SceneError(f"{scene_id}: needs one of karma and furnace")
+    render = header.get("render")
+    if ("furnace" in header) == (render is not None):
+        raise SceneError(f"{scene_id}: needs one of render and furnace")
     furnace = header.get("furnace", 1.0)
     if type(furnace) not in (int, float) or not np.isfinite(furnace):
         raise SceneError(f"{scene_id}: furnace is not a number")
-    if karma is not None:
-        if not isinstance(karma, dict):
-            raise SceneError(f"{scene_id}: karma is not a dictionary")
-        spp, replicas = karma.get("spp"), karma.get("replicas")
+    if render is not None:
+        if not isinstance(render, dict):
+            raise SceneError(f"{scene_id}: render is not a dictionary")
+        spp, replicas = render.get("spp"), render.get("replicas")
         if type(spp) is not int or spp < 1 or type(replicas) is not int or replicas < 2:
             raise SceneError(
-                f"{scene_id}: karma needs spp >= 1 and replicas >= 2; the "
+                f"{scene_id}: render needs spp >= 1 and replicas >= 2; the "
                 "convergence check compares at least 2"
             )
-    shot = read_shot(scene_id, header.get("shot"), karma)
-    if karma is not None and "moving_spp" in karma:
-        moving_spp = karma["moving_spp"]
-        if shot is None or type(moving_spp) is not int or not 1 <= moving_spp <= karma["spp"]:
+    shot = read_shot(scene_id, header.get("shot"), render)
+    if render is not None and "moving_spp" in render:
+        moving_spp = render["moving_spp"]
+        if shot is None or type(moving_spp) is not int or not 1 <= moving_spp <= render["spp"]:
             raise SceneError(
-                f"{scene_id}: karma moving_spp is for a shot's moving frames, from 1 to its spp"
+                f"{scene_id}: render moving_spp is for a shot's moving frames, from 1 to its spp"
             )
     regions = []
     if shot and header.get("regions"):
@@ -113,10 +114,10 @@ def read_header(path):
             raise SceneError(f"{what}: expect is not 1 or 3 finite numbers")
         expect = [float(v) for v in values]
         regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "karma": karma, "regions": regions, "shot": shot}
+    return {"id": scene_id, "extent": extent, "render": render, "regions": regions, "shot": shot}
 
 
-def read_shot(scene_id, shot, karma):
+def read_shot(scene_id, shot, render):
     """A shot's `shot` dictionary, its events in frame order; None for a still scene. orr checks
     the frames each event needs around it."""
     if shot is None:
@@ -124,8 +125,8 @@ def read_shot(scene_id, shot, karma):
     what = f"{scene_id} shot"
     if not isinstance(shot, dict):
         raise SceneError(f"{what}: not a dictionary")
-    if karma is None:
-        raise SceneError(f"{what}: needs karma, which renders each of its states")
+    if render is None:
+        raise SceneError(f"{what}: needs render, the settings each of its states renders with")
     frames = shot.get("frames")
     if type(frames) is not int or frames < 1:
         raise SceneError(f"{what}: frames is not a positive integer")
@@ -173,7 +174,8 @@ def read_shot(scene_id, shot, karma):
                 "frame": frame,
                 "until": until,
                 "light": light,
-                "scale": None if scale is None else float(scale),
+                # As orr reads it, an f32, so that every renderer and orr agree on its states.
+                "scale": None if scale is None else float(np.float32(scale)),
                 "camera": cut,
                 "reset": reset,
             }
@@ -237,6 +239,20 @@ def scene_cameras(stage, header):
         if prim is None:
             raise SceneError(f"{header['id']}: no camera {name or shot['camera']}")
     return {name: check_camera(prim, header["extent"]) for name, prim in named.items()}
+
+
+def check_lights(stage, header):
+    """Each light a shot's events scale is a light orr samples: a UsdLux light other than a
+    dome, which orr lights the scene with as its environment."""
+    shot = header["shot"]
+    for e in shot["events"] if shot else []:
+        if e["light"] is None:
+            continue
+        prim = stage.GetPrimAtPath(e["light"])
+        if not prim or not prim.HasAPI(UsdLux.LightAPI) or prim.IsA(UsdLux.DomeLight):
+            raise SceneError(
+                f"{header['id']} event {e['name']}: {e['light']} is not a light other than a dome"
+            )
 
 
 def check_camera(prim, extent):
@@ -517,6 +533,7 @@ def lint(path):
         raise SceneError(f"{path}: {str(e).strip()}") from None
     header = read_header(path)
     cameras = scene_cameras(stage, header)
+    check_lights(stage, header)
     check_motion(stage, header)
     check_colors(stage)
     check_bindings(stage)

@@ -1,10 +1,10 @@
-"""Publishes the scenes and their Karma references as a GitHub release that orr's render tests
-pin. Run it with hython, as tools/render_karma.py, from a clean checkout of a commit that is on
-GitHub, once every Karma scene's reference is rendered and current:
+"""Publishes the scenes and their Blender Cycles references as a GitHub release that orr's
+render tests pin. Run it with Blender, as tools/render_blender.py, from a clean checkout of a
+commit that is on GitHub, once every scene's reference is rendered and current:
 
-    hython tools/release.py              # tag render-YYYY.MM.DD, today's date
-    hython tools/release.py --tag render-2026.12.01.2
-    hython tools/release.py --dry-run    # lay the release out under build/release/ only
+    blender -b --factory-startup --python-exit-code 1 --python tools/release.py --
+    blender ... --python tools/release.py -- --tag render-2026.12.01.2
+    blender ... --python tools/release.py -- --dry-run   # lay it out under build/release/ only
 
 It picks the scenes tools/write_playlists.py does and lays the release out as the playlists'
 own tree in `build/release/<tag>/`: `quick.toml` and `complete.toml` at its root, and each
@@ -34,14 +34,17 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import OpenImageIO as oiio
-from lint_scenes import SceneError
 from pxr import Sdf, UsdUtils
-from render_karma import EXR_ATTRIBUTES, REPO, git, husk_version, rendering_config, stale
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lint_scenes import SceneError
+from render_blender import blender_version, ready, stale
+from render_karma import EXR_ATTRIBUTES, REPO, git
 from write_playlists import playlists, string
 
 GITHUB = "pavlov-net/orr_assets"
@@ -97,9 +100,9 @@ def layout(entries):
 
 
 def extra_exr_attributes(path):
-    """The header attributes of the EXR at `path` beyond those render_karma.py keeps, other than
-    those OpenImageIO makes up as it reads: husk's record of the host, the user and local paths,
-    if render_karma.py didn't strip it."""
+    """The header attributes of the EXR at `path` beyond those the render scripts keep, other than
+    those OpenImageIO makes up as it reads: a renderer's record of the time, the host, the user
+    or local paths, if a script didn't strip it."""
     image = oiio.ImageBuf(str(path))
     found = set()
     for part in range(max(image.nsubimages, 1)):
@@ -134,10 +137,12 @@ def found(api_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser(prog="release.py", description=__doc__.split("\n\n")[0])
     parser.add_argument("--tag", default=time.strftime("render-%Y.%m.%d"))
     parser.add_argument("--dry-run", action="store_true", help="lay the release out, publish none")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    ready()
 
     if not args.dry_run and git("status", "--porcelain", "--", "scenes", "tools"):
         fail("scenes/ or tools/ has changes that aren't committed, which the release wouldn't name")
@@ -153,12 +158,9 @@ def main():
             fail(f"{args.tag} is taken; pass another --tag")
     lists = playlists()
 
-    # Every scene must pass the linter, and every Karma scene's reference must be current.
-    _, version = husk_version()
-    with tempfile.TemporaryDirectory() as directory:
-        _, _, matrix = rendering_config(directory)
+    # Every scene must pass the linter, and every rendered scene's reference must be current.
     try:
-        old = [e.stage for e in lists["complete"] if stale(e.stage, version, matrix)]
+        old = [e.stage for e in lists["complete"] if stale(e.stage)]
     except SceneError as e:
         fail(str(e))
     if old:
@@ -193,8 +195,10 @@ def main():
         print(f"laid out in {out}; ORR_PLAYLISTS={out} runs orr's tests against it")
         return
 
+    version = blender_version()
     notes = (
-        f"Scenes and Karma references from {GITHUB}@{commit}, rendered by Karma {version}. "
+        f"Scenes and references from {GITHUB}@{commit}, rendered by Blender "
+        f"{version['version']} ({version['build']}) Cycles. "
         f"quick.toml lists {len(lists['quick'])} scenes and complete.toml "
         f"{len(lists['complete'])}; every other asset is named by its sha256."
     )

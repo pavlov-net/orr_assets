@@ -5,7 +5,7 @@
             string id = "D02"
             string[] tags = ["quick", "temporal"]
             int[] extent = [256, 256]
-            dictionary karma = {
+            dictionary render = {
                 int spp = 16384
                 int replicas = 2
             }

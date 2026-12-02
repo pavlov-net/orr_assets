@@ -5,7 +5,7 @@
             string id = "C02"
             string[] tags = ["calibration"]
             int[] extent = [64, 64]
-            dictionary karma = {
+            dictionary render = {
                 int spp = 1024
                 int replicas = 2
             }

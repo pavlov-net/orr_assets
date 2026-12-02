@@ -1,23 +1,26 @@
 """Writes the playlists orr's render tests run for this checkout: `build/playlists/quick.toml`,
-the scenes tagged `quick`, and `build/playlists/complete.toml`, every scene. Run it with
-hython, as tools/render_karma.py, after rendering:
+the scenes tagged `quick`, and `build/playlists/complete.toml`, every scene. Run it with any
+Python that has pxr (Blender's or hython), after rendering:
 
-    hython tools/write_playlists.py [--renderer blender]
+    blender -b --factory-startup --python-exit-code 1 --python tools/write_playlists.py --
+    hython tools/write_playlists.py --renderer karma
 
-and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. `--renderer blender`
-lists tools/render_blender.py's references, under `build/blender/`, in place of Karma's.
+and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. They list
+tools/render_blender.py's references, under `build/blender/`, which releases carry;
+`--renderer karma` lists tools/render_karma.py's, under `build/karma/`, to compare with.
 
 A playlist lists each scene under its path below `scenes/` without `.usda`, with its stage and,
-once render_karma.py has rendered them, its Karma replicas and sidecar. Every path is relative
-to the playlist, so orr needs to know nothing of where this checkout keeps its files:
+once they are rendered, its replicas and sidecar. Every path is relative to the playlist, so
+orr needs to know nothing of where this checkout keeps its files or what rendered them:
 
     [[scene]]
     name = "lights/rect"
     stage = "../../scenes/lights/rect.usda"
-    replicas = ["../karma/lights/rect.ref/0.exr", "../karma/lights/rect.ref/1.exr"]
-    sidecar = "../karma/lights/rect.ref/sidecar.json"
+    replicas = ["../blender/lights/rect.ref/0.exr", "../blender/lights/rect.ref/1.exr"]
+    sidecar = "../blender/lights/rect.ref/sidecar.json"
 
-A Karma scene with no reference yet is listed without one, and orr reports it as not assessed.
+A scene with `render` settings and no reference yet is listed without one, and orr reports it
+as not assessed.
 A layer under `scenes/` with no `orr` test data in its header isn't a scene and isn't listed.
 tools/release.py picks the same scenes and writes them in the same format.
 """
@@ -69,7 +72,7 @@ def strings(value):
         return []
 
 
-def entry(scene, renderer="karma"):
+def entry(scene, renderer="blender"):
     """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
     layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
     report it."""
@@ -85,7 +88,7 @@ def entry(scene, renderer="karma"):
         header = {"tags": ["quick"]}
     result = Entry(name, scene)
     sidecar = reference_dir(scene, renderer) / "sidecar.json"
-    if "karma" in header and sidecar.is_file():
+    if "render" in header and sidecar.is_file():
         try:
             replicas = json.loads(sidecar.read_text(encoding="utf-8"))["replicas"]
             result.replicas = [sidecar.parent / r for r in replicas]
@@ -95,7 +98,7 @@ def entry(scene, renderer="karma"):
     return strings(header.get("tags")), result
 
 
-def playlists(renderer="karma"):
+def playlists(renderer="blender"):
     """Each playlist's name and its entries, with `renderer`'s references."""
     scenes = sorted((REPO / "scenes").rglob("*.usda"))
     entries = [e for e in (entry(s, renderer) for s in scenes) if e is not None]
@@ -111,8 +114,8 @@ def playlists(renderer="karma"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--renderer", choices=("karma", "blender"), default="karma")
-    args = parser.parse_args()
+    parser.add_argument("--renderer", choices=("blender", "karma"), default="blender")
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else None)
     OUT.mkdir(parents=True, exist_ok=True)
 
     def relative(path):
