@@ -68,7 +68,7 @@ The settings make Karma render what orr's reference mode does, with nothing that
 - the camera sees domes and distant light discs, as orr's sky pixels do, and not sphere or rect
   lights, which orr's camera rays pass through;
 - a SphereLight with `treatAsPoint` emits as the sphere it stands for, as orr reads it;
-- no headlight, which husk otherwise adds to a scene it finds no lights in.
+- no headlight, which husk otherwise adds to a scene it finds no lights in;
 - `open_pbr_surface`'s `transmission_depth` and `subsurface_radius` in meters, as Karma reads
   them, where OpenPBR states them in centimeters.
 
@@ -111,8 +111,9 @@ DEPTH = 64.0
 NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
 OPEN_PBR = "ND_open_pbr_surface_surfaceshader"
-# `open_pbr_surface` lengths, which OpenPBR states in centimeters and Karma reads in meters.
-LENGTHS = ("transmission_depth", "subsurface_radius")
+# `open_pbr_surface` lengths, which OpenPBR states in centimeters and Karma reads in meters,
+# with their defaults.
+LENGTHS = {"transmission_depth": 0.0, "subsurface_radius": 1.0}
 CENTIMETER = 0.01
 # The header attributes a reference's EXRs keep. husk also writes the host, the user, local paths
 # and the hardware, which no published file may hold, and the run's memory and times.
@@ -454,26 +455,26 @@ def add_product(product, vars_scope, product_name, render_vars):
 
 
 def length_overrides(stage):
-    """The `open_pbr_surface` lengths in meters, as Karma reads them, over each shader that
-    authors one: OpenPBR states them in centimeters."""
+    """The `open_pbr_surface` lengths in meters, as Karma reads them, over each shader: OpenPBR
+    states them in centimeters, a default too."""
     overrides = {}
-    for prim in stage.Traverse():
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         shader = UsdShade.Shader(prim)
         if not shader or shader.GetIdAttr().Get() != OPEN_PBR:
             continue
-        for name in LENGTHS:
+        if prim.IsInstanceProxy():
+            fail(f"{prim.GetPath()}: a shader in an instance, which the script can't override")
+        for name, default in LENGTHS.items():
             usd_input = shader.GetInput(name)
-            if not usd_input:
-                continue
-            attr = usd_input.GetAttr()
-            if usd_input.HasConnectedSource():
-                fail(f"{attr.GetPath()}: a textured length, which the script doesn't scale")
-            if not attr.HasAuthoredValue():
-                continue
-            if attr.GetNumTimeSamples():
+            attr = usd_input.GetAttr() if usd_input else None
+            if usd_input and usd_input.HasConnectedSource():
+                fail(f"{attr.GetPath()}: a connected length, which the script doesn't scale")
+            if attr and attr.GetNumTimeSamples():
                 fail(f"{attr.GetPath()}: a length that varies in time")
-            attrs = overrides.setdefault(prim.GetPath(), {})
-            attrs[f"inputs:{name}"] = (Sdf.ValueTypeNames.Float, float(attr.Get() * CENTIMETER))
+            value = attr.Get() if attr and attr.HasAuthoredValue() else default
+            if value:
+                attrs = overrides.setdefault(prim.GetPath(), {})
+                attrs[f"inputs:{name}"] = (Sdf.ValueTypeNames.Float, float(value * CENTIMETER))
     return overrides
 
 
@@ -880,7 +881,10 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
     }
     if header["shot"] is None:
         (result,) = results
-        sidecar |= {k: result[k] for k in ("render_seconds", "aovs", "light_overrides", "checks")}
+        sidecar |= {
+            k: result[k]
+            for k in ("render_seconds", "aovs", "light_overrides", "material_overrides", "checks")
+        }
     else:
         parts = {
             out / f: f"f{r['frame']}.{k}" for r in results for k, f in enumerate(r.pop("replicas"))
