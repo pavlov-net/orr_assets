@@ -35,7 +35,10 @@ def fail(msg):
 
 def name(scene):
     """The scene's name, its path below `scenes/` without `.usda`, as playlists list it."""
-    return Path(scene).resolve().relative_to(REPO / "scenes").with_suffix("").as_posix()
+    try:
+        return Path(scene).resolve().relative_to(REPO / "scenes").with_suffix("").as_posix()
+    except ValueError:
+        fail(f"{scene} isn't under {REPO / 'scenes'}")
 
 
 def renderer(scene):

@@ -33,6 +33,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pxr import Sdf, Tf
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from render import check_renderers
 from render import renderer as renderer_of
 from render_karma import REPO, reference_dir

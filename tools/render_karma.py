@@ -10,8 +10,9 @@ the settings every renderer's references take) or `furnace` (a radiance every pi
 which needs no rendered reference, so the script skips it), and optional `regions`: one
 dictionary per region, named as an identifier, with `rect` [x0, y0, x1, y1] in pixels
 (top-left origin, half-open) and `expect`, a closed-form value of 1 or 3 numbers. Optional
-`gates` belong to orr and the script ignores them. The scene has one camera. The script renders
-nothing until every scene passes tools/lint_scenes.py's checks.
+`gates` belong to orr and the script ignores them. A still scene has one camera, and a shot the
+cameras its header names. The script renders nothing until every scene passes
+tools/lint_scenes.py's checks.
 
 A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's
 module `tests/src/render/shot.rs` describes. Its reference is one per frame its `references`
@@ -449,6 +450,9 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
     overrides, for husk to read from `path`. `outputs` maps each product's file name to its
     render vars."""
     layer = Sdf.Layer.CreateAnonymous(".usda")
+    # The scene's rate, which otherwise USD's fallback of 24 would scale the scene's time codes
+    # by, so that `--frame f` renders time code f.
+    layer.timeCodesPerSecond = Sdf.Layer.FindOrOpen(str(scene)).timeCodesPerSecond
     layer.subLayerPaths.append(os.path.relpath(scene, path.parent).replace(os.sep, "/"))
     render = Sdf.PrimSpec(layer, "Render", Sdf.SpecifierDef, "Scope")
     settings = Sdf.PrimSpec(render, "Settings", Sdf.SpecifierDef, "RenderSettings")

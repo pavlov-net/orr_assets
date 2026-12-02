@@ -158,7 +158,7 @@ def read_shot(scene_id, shot, render):
             isinstance(light, str)
             and Sdf.Path.IsValidPathString(light)
             and type(scale) in (int, float)
-            and np.isfinite(scale)
+            and np.isfinite(np.float32(scale))
             and scale >= 0
         ):
             raise SceneError(f"{at}: light is not a prim path, or scale not a number of 0 or more")
@@ -168,6 +168,8 @@ def read_shot(scene_id, shot, render):
         reset = event.get("reset", False)
         if type(reset) is not bool:
             raise SceneError(f"{at}: reset is not a bool")
+        if light is None and cut is None and not reset and until is None:
+            raise SceneError(f"{at}: changes nothing")
         events.append(
             {
                 "name": name,
@@ -304,7 +306,10 @@ def check_motion(stage, header):
             if moving(shot, frame):
                 held = None
                 continue
-            value = np.asarray(attr.Get(frame), dtype=np.float64)
+            try:
+                value = np.asarray(attr.Get(frame), dtype=np.float64)
+            except (TypeError, ValueError):
+                raise SceneError(f"{attr.GetPath()}: samples values that aren't numbers") from None
             if held is None:
                 held = value
             # Interpolating between equal samples may round in the last place.

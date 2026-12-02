@@ -723,7 +723,8 @@ def prepare(scene_path, device):
     scene, built, objects = build(
         scene_path, cameras, header["extent"], header["render"]["spp"], device
     )
-    prepared = {"stage": stage, "scene": scene, "objects": objects}
+    paths = {name: str(camera.GetPath()) for name, camera in cameras.items()}
+    prepared = {"stage": stage, "scene": scene, "objects": objects, "cameras": paths}
     return header, prepared, built, render_key(scene_path, header, built)
 
 
@@ -819,7 +820,7 @@ def render(scene_path, device, provenance):
         if frame is not None:
             result = {
                 "frame": frame,
-                "camera": str(objects["cameras"][state["camera"]].name),
+                "camera": prepared["cameras"][state["camera"]],
                 "light_scales": state["scales"],
                 "spp": state["spp"],
             } | result
