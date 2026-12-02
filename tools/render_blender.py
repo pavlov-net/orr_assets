@@ -276,6 +276,7 @@ def float_texture(path, space, what):
     if space == "Non-Color":
         image = bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
         image.colorspace_settings.name = space  # Blender takes an 8-bit file as sRGB
+        image.alpha_mode = "CHANNEL_PACKED"  # Cycles would premultiply the channels by alpha
         return image
     buf = oiio.ImageBuf(str(path))
     spec = buf.spec()
@@ -301,8 +302,8 @@ def float_texture(path, space, what):
 
 def image_node(tree, shader, images, scene_dir, data=False):
     """An Image Texture node for an `image` shader, and what it maps, for the render key. A
-    `data` image is read unconverted unless its file states another color space, which fails,
-    as MaterialX reads a float image's values as they are."""
+    `data` image is read unconverted whatever color space it has, as MaterialX manages color
+    only for color types."""
     inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
@@ -313,8 +314,6 @@ def image_node(tree, shader, images, scene_dir, data=False):
     asset = file_attr.Get()
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
     if data:
-        if file_attr.GetColorSpace() not in ("", "raw"):
-            fail(f"{file_attr.GetPath()}: a float image in {file_attr.GetColorSpace()!r}, not raw")
         space = "raw"
     if space not in TEXTURE_SPACES:
         fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
@@ -323,8 +322,12 @@ def image_node(tree, shader, images, scene_dir, data=False):
         fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
     # MaterialX reads a file's channels as they are and zero past them, so a color3 image of a
     # gray file is red, where Blender repeats the gray.
-    if not data and oiio.ImageBuf(str(path)).spec().nchannels < 3:
-        fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
+    if not data:
+        buf = oiio.ImageBuf(str(path))
+        if buf.has_error:
+            fail(f"{file_attr.GetPath()}: {buf.geterror()}")
+        if buf.spec().nchannels < 3:
+            fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
 
     def token(name, default, table):
         value = inputs[name].Get() if name in inputs else default
