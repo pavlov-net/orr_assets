@@ -1,0 +1,102 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S11"
+            string[] tags = ["quick", "glass"]
+            int[] extent = [128, 128]
+            double furnace = 0.5886
+        }
+    }
+    defaultPrim = "World"
+    doc = """S11: a smooth thin-walled window between the camera and a Lambert card, the card lit by a sun through the same window, in black. Every pixel reads 0.5886.
+OpenPBR makes a thin wall a sheet with two faces and the bounces between them, which transmits T = (1 - F) / (1 + F) when smooth: 0.92308 head-on at IOR 1.5, and 0.92022 for the sun, whose 5-degree disc is centered 30 degrees off the window's normal (T averaged over the disc, weighted by the card's cosine). Karma's thin wall transmits 1 - F, so this scene has no Karma reference.
+The sun has normalize = 0 and intensity 1/sin^2(2.5 degrees), so its illuminance is pi lux across its direction (as in calibration/sun) and pi cos(30 degrees) on the card, which faces the window. The card, of albedo 0.8, reflects 0.8 cos(30 degrees) 0.92022 = 0.63755 nits, and the camera sees it head-on through the window: 0.92308 times that is 0.58851. Light the card sends back, which the window reflects onto it, adds 0.015%: 0.5886. Across the 5-degree view the camera's T changes by under 1e-6.
+The camera, 2 m in front of the window, sees only the card, 4 m behind it; the window is 20 m square, so the sun reaches the card only through it, and nothing but the sun lights the scene."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 100
+        float horizontalAperture = 8.75
+        float verticalAperture = 8.75
+        double3 xformOp:translate = (0, 0, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-30, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Window"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Window/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Card"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Card/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.8, 0.8, 0.8)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+
+    def Mesh "Window" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-10, -10, 0), (10, 10, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/Window>
+        point3f[] points = [(-10, -10, 0), (10, -10, 0), (10, 10, 0), (-10, 10, 0)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def Mesh "Card" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.35, -0.35, -4), (0.35, 0.35, -4)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/Card>
+        point3f[] points = [(-0.35, -0.35, -4), (0.35, -0.35, -4), (0.35, 0.35, -4), (-0.35, 0.35, -4)]
+        uniform token subdivisionScheme = "none"
+    }
+}
