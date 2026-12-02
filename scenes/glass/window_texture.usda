@@ -1,0 +1,136 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S11"
+            string[] tags = ["quick", "glass"]
+            int[] extent = [256, 256]
+            dictionary karma = {
+                int spp = 16384
+                int replicas = 2
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S11: a checkered floor seen at a grazing angle, its right half through an upright window of smooth thin-walled glass, under a sun and a dim sky. The window bends no ray, so the floor behind it is the floor beside it dimmed by its transmittance: its texture should blur and alias alike on both sides, whatever footprint and mip level the hits behind the window take.
+checker.png is 16 x 16 checks of sRGB codes 51 and 204, 32 px each, repeated every 2.5 m, so each check is 15.6 cm. The sun reaches the floor beside the window and behind it without passing through it."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.4
+        float horizontalAperture = 0.36
+        float verticalAperture = 0.36
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9980526, -0.06237829, 0), (0, 0.06237829, 0.9980526, 0), (0, 0.5, 4, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Checker"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Checker/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Checker/Graph.outputs:color>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+
+            def NodeGraph "Graph"
+            {
+                color3f outputs:color.connect = </World/Looks/Checker/Graph/Image.outputs:out>
+
+                def Shader "Image"
+                {
+                    uniform token info:id = "ND_image_color3"
+                    asset inputs:file = @checker.png@ (
+                        colorSpace = "srgb_texture"
+                    )
+                    string inputs:filtertype = "linear"
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    float2 inputs:texcoord.connect = </World/Looks/Checker/Graph/St.outputs:out>
+                    color3f outputs:out
+                }
+
+                def Shader "St"
+                {
+                    uniform token info:id = "ND_geompropvalue_vector2"
+                    string inputs:geomprop = "st"
+                    float2 outputs:out
+                }
+            }
+        }
+
+        def Material "Window"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Window/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-50, 160, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.25
+        token inputs:texture:format = "latlong"
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-20, 0, -20), (20, 0, 20)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Checker>
+        point3f[] points = [(-20, 0, 20), (20, 0, 20), (20, 0, -20), (-20, 0, -20)]
+        texCoord2f[] primvars:st = [(0, 0), (16, 0), (16, 16), (0, 16)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Window" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(0, 0, 3), (20, 4, 3)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Window>
+        point3f[] points = [(0, 0, 3), (20, 0, 3), (20, 4, 3), (0, 4, 3)]
+        uniform token subdivisionScheme = "none"
+    }
+}
