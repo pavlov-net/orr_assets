@@ -12,8 +12,8 @@
         }
     }
     defaultPrim = "World"
-    doc = """S11: a checkered floor seen at a grazing angle, its right half through an upright window of smooth thin-walled glass, under a sun and a dim sky. The window bends no ray, so the floor behind it is the floor beside it dimmed by its transmittance: its texture should blur and alias alike on both sides, whatever footprint and mip level the hits behind the window take.
-checker.png is 16 x 16 checks of sRGB codes 51 and 204, 32 px each, repeated every 2.5 m, so each check is 15.6 cm. The sun reaches the floor beside the window and behind it without passing through it."""
+    doc = """S11: a checkered floor seen at a grazing angle, its right half through an upright window of smooth thin-walled glass 0.7 m tall, under a sun and a dim sky. The window bends no ray, so the floor behind it is the floor beside it dimmed by its transmittance: its texture should blur and alias alike on both sides, whatever footprint and mip level the hits behind the window take.
+checker.png is 16 x 16 checks of sRGB codes 51 and 204, 32 px each, repeated every 2.5 m, so each check is 15.6 cm. The sun, 60 degrees up, shines along the window's plane from the left, so it lights the floor on both sides directly: only the edge of its 5-degree disc meets the glass, over a strip of floor within 4 cm of the window's foot."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -97,7 +97,7 @@ def Xform "World" (
         float inputs:angle = 5
         float inputs:intensity = 525.5824584960938
         bool inputs:normalize = 0
-        float3 xformOp:rotateXYZ = (-50, 160, 0)
+        float3 xformOp:rotateXYZ = (-60, -90, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }
 
@@ -126,11 +126,11 @@ def Xform "World" (
     )
     {
         uniform bool doubleSided = 1
-        float3[] extent = [(0, 0, 3), (20, 4, 3)]
+        float3[] extent = [(0, 0.001, 3), (20, 0.7, 3)]
         int[] faceVertexCounts = [3, 3]
         int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
         rel material:binding = </World/Looks/Window>
-        point3f[] points = [(0, 0, 3), (20, 0, 3), (20, 4, 3), (0, 4, 3)]
+        point3f[] points = [(0, 0.001, 3), (20, 0.001, 3), (20, 0.7, 3), (0, 0.7, 3)]
         uniform token subdivisionScheme = "none"
     }
 }

@@ -12,8 +12,8 @@
         }
     }
     defaultPrim = "World"
-    doc = """S19: two upright 1 m leaves cut by the same rings texture, standing over a gray floor under a sun and a dim sky, which cast their rings' shadows on the floor. The left leaf is a UsdPreviewSurface whose opacityThreshold of 0.5 alpha-tests its opacity, which orr cooks as an alpha-tested material with opacity micromaps. The right one is OpenPBR, whose geometry_opacity weighs the same texture's presence linearly, with no threshold.
-rings.png is 256 x 256: opaque where a texel's distance from the center falls in an even 16-texel band or past 128 texels, and clear elsewhere. Both leaves are double-sided and the OpenPBR one is thin-walled, as OpenPBR's presence weight makes physical sense only for a thin wall."""
+    doc = """S19: two upright 1 m leaves whose opacity is the same rings texture, standing over a gray floor under a sun and a dim sky, which cast their rings' shadows on the floor. The left leaf is a UsdPreviewSurface whose opacityThreshold of 0.5 alpha-tests its opacity, which orr cooks as an alpha-tested material with opacity micromaps: its rings are cut clean. The right one is OpenPBR, whose geometry_opacity weighs the same texture's presence linearly, so its rings fade.
+rings.png is 256 x 256 raw 8-bit values: 0.5 + 0.5 cos(2 pi d / 64) at a texel's distance d from the center, so a ring is 64 texels (25 cm) across, and 1 past 128 texels. Both leaves are double-sided and the OpenPBR one is thin-walled, as OpenPBR's presence weight makes physical sense only for a thin wall."""
     metersPerUnit = 1
     upAxis = "Y"
 )

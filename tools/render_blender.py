@@ -400,7 +400,11 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             image = {"RGBA": IMAGE, "VALUE": IMAGE_FLOAT}.get(socket.type)
             if source.GetIdAttr().Get() != image:
                 fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {image}")
+            if image == IMAGE_FLOAT and name in LENGTHS:
+                fail(f"{what}: a textured length, which the script doesn't scale")
             node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
+            if image == IMAGE_FLOAT and mapped[socket.name]["color_space"] != "Non-Color":
+                fail(f"{what}: a float image that isn't raw, which MaterialX reads unconverted")
             color = node.outputs["Color"]
             tree.links.new(color if image == IMAGE else channel(tree, color, "Red"), socket)
             continue
@@ -540,7 +544,7 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
         source = producer(opacity)
         if source.GetIdAttr().Get() != UV_TEXTURE:
             fail(f"{opacity.GetAttr().GetPath()}: connected to {source.GetIdAttr().Get()}")
-        out = opacity.GetConnectedSources()[0][0].sourceName
+        out = opacity.GetValueProducingAttributes()[0].GetBaseName()
         if out not in UV_TEXTURE_OUTPUTS:
             fail(f"{opacity.GetAttr().GetPath()}: reads output {out}, which the script skips")
         node, texture = uv_texture_node(tree, source, images, scene_dir)
@@ -707,14 +711,11 @@ class OrrImport(bpy.types.USDHook):
             ):
                 fail(f"{path}: a material or light in an instance, which the script can't set")
             if prim.IsA(UsdShade.Material):
-                material = UsdShade.Material(prim)
-                shader, _, _ = material.ComputeSurfaceSource("mtlx")
-                make = open_pbr_material
-                if not shader:
-                    shader, _, _ = material.ComputeSurfaceSource()
-                    make = preview_material
-                ids_ = {open_pbr_material: OPEN_PBR, preview_material: PREVIEW}
-                if not shader or shader.GetIdAttr().Get() != ids_[make]:
+                # The mtlx context's surface, or else the universal one.
+                shader, _, _ = UsdShade.Material(prim).ComputeSurfaceSource("mtlx")
+                makers = {OPEN_PBR: open_pbr_material, PREVIEW: preview_material}
+                make = makers.get(shader.GetIdAttr().Get()) if shader else None
+                if make is None:
                     fail(f"{path}: a surface that isn't {OPEN_PBR} or {PREVIEW}")
                 # The importer makes only the materials something binds.
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]

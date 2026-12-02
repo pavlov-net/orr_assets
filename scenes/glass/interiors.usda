@@ -13,7 +13,8 @@
     }
     defaultPrim = "World"
     doc = """S09: four solid 0.5 m cubes on a gray Lambert floor, under a sun from behind and to the right and a dim sky, so each casts its light onto the floor toward the camera. Left to right: clear glass; honey, whose interior absorbs by Beer's law; frosted ice; and jade, whose interior scatters.
-Clear glass is the OpenPBR repository's examples/open_pbr_glass.mtlx and honey examples/open_pbr_honey_liquid.mtlx, both without dispersion (glass/prism has it), honey with a transmission_depth of 50 cm so that a path across the cube keeps about its transmission_color. Frosted ice is examples/open_pbr_ice.mtlx at roughness 0.3. Jade's values are this scene's own: a 5 cm depth with a scatter albedo near 0.7 and a forward anisotropy of 0.3.
+Clear glass is the OpenPBR repository's examples/open_pbr_glass.mtlx and honey examples/open_pbr_honey_liquid.mtlx, with a transmission_depth of 50 cm so that a path across the cube keeps about its transmission_color. Frosted ice is examples/open_pbr_ice.mtlx at roughness 0.3. Glass and ice leave out their dispersion, which a prism scene tests. Jade's values are this scene's own: a 5 cm depth, a transmission_scatter of 0.7 times -ln(transmission_color), which makes its interior's single-scattering albedo 0.7 in every channel, and a forward anisotropy of 0.3.
+The cubes stand 1 mm above the floor, so no face of theirs lies in the floor's plane.
 The cubes stand apart, so no interior holds another: nested dielectrics need a renderer's interior priority, which Cycles doesn't have."""
     metersPerUnit = 1
     upAxis = "Y"
@@ -107,7 +108,7 @@ def Xform "World" (
                 float inputs:specular_roughness = 0.1
                 color3f inputs:transmission_color = (0.55, 0.85, 0.6)
                 float inputs:transmission_depth = 5
-                color3f inputs:transmission_scatter = (0.6, 0.85, 0.65)
+                color3f inputs:transmission_scatter = (0.4185, 0.1138, 0.3576)
                 float inputs:transmission_scatter_anisotropy = 0.3
                 float inputs:transmission_weight = 1
                 token outputs:out
@@ -145,44 +146,44 @@ def Xform "World" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
-        float3[] extent = [(-1.45, 0, -0.25), (-0.95, 0.5, 0.25)]
+        float3[] extent = [(-1.45, 0.001, -0.25), (-0.95, 0.501, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
         rel material:binding = </World/Looks/Clear>
-        point3f[] points = [(-1.45, 0, -0.25), (-0.95, 0, -0.25), (-0.95, 0.5, -0.25), (-1.45, 0.5, -0.25), (-1.45, 0, 0.25), (-0.95, 0, 0.25), (-0.95, 0.5, 0.25), (-1.45, 0.5, 0.25)]
+        point3f[] points = [(-1.45, 0.001, -0.25), (-0.95, 0.001, -0.25), (-0.95, 0.501, -0.25), (-1.45, 0.501, -0.25), (-1.45, 0.001, 0.25), (-0.95, 0.001, 0.25), (-0.95, 0.501, 0.25), (-1.45, 0.501, 0.25)]
         uniform token subdivisionScheme = "none"
     }
     def Mesh "Honey" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
-        float3[] extent = [(-0.65, 0, -0.25), (-0.15, 0.5, 0.25)]
+        float3[] extent = [(-0.65, 0.001, -0.25), (-0.15, 0.501, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
         rel material:binding = </World/Looks/Honey>
-        point3f[] points = [(-0.65, 0, -0.25), (-0.15, 0, -0.25), (-0.15, 0.5, -0.25), (-0.65, 0.5, -0.25), (-0.65, 0, 0.25), (-0.15, 0, 0.25), (-0.15, 0.5, 0.25), (-0.65, 0.5, 0.25)]
+        point3f[] points = [(-0.65, 0.001, -0.25), (-0.15, 0.001, -0.25), (-0.15, 0.501, -0.25), (-0.65, 0.501, -0.25), (-0.65, 0.001, 0.25), (-0.15, 0.001, 0.25), (-0.15, 0.501, 0.25), (-0.65, 0.501, 0.25)]
         uniform token subdivisionScheme = "none"
     }
     def Mesh "Frosted" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
-        float3[] extent = [(0.15, 0, -0.25), (0.65, 0.5, 0.25)]
+        float3[] extent = [(0.15, 0.001, -0.25), (0.65, 0.501, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
         rel material:binding = </World/Looks/Frosted>
-        point3f[] points = [(0.15, 0, -0.25), (0.65, 0, -0.25), (0.65, 0.5, -0.25), (0.15, 0.5, -0.25), (0.15, 0, 0.25), (0.65, 0, 0.25), (0.65, 0.5, 0.25), (0.15, 0.5, 0.25)]
+        point3f[] points = [(0.15, 0.001, -0.25), (0.65, 0.001, -0.25), (0.65, 0.501, -0.25), (0.15, 0.501, -0.25), (0.15, 0.001, 0.25), (0.65, 0.001, 0.25), (0.65, 0.501, 0.25), (0.15, 0.501, 0.25)]
         uniform token subdivisionScheme = "none"
     }
     def Mesh "Jade" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
-        float3[] extent = [(0.95, 0, -0.25), (1.45, 0.5, 0.25)]
+        float3[] extent = [(0.95, 0.001, -0.25), (1.45, 0.501, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
         rel material:binding = </World/Looks/Jade>
-        point3f[] points = [(0.95, 0, -0.25), (1.45, 0, -0.25), (1.45, 0.5, -0.25), (0.95, 0.5, -0.25), (0.95, 0, 0.25), (1.45, 0, 0.25), (1.45, 0.5, 0.25), (0.95, 0.5, 0.25)]
+        point3f[] points = [(0.95, 0.001, -0.25), (1.45, 0.001, -0.25), (1.45, 0.501, -0.25), (0.95, 0.501, -0.25), (0.95, 0.001, 0.25), (1.45, 0.001, 0.25), (1.45, 0.501, 0.25), (0.95, 0.501, 0.25)]
         uniform token subdivisionScheme = "none"
     }
 }
