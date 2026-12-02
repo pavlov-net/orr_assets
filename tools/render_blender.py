@@ -48,7 +48,7 @@ bright samples, no glossy filter, caustics traced, no light threshold, path guid
 Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
 colors are linear Rec.709, which the script converts, and it converts 8-bit textures from the
 color space each states to float ones in the working space, with Blender's color configuration,
-as Cycles would round them to half floats. Each replica is linear, scene-referred radiance in
+as Cycles would round them to half floats; it takes 8-bit and float textures, and float domes. Each replica is linear, scene-referred radiance in
 nits, in linear Rec.2020, with Rec.2020 chromaticities and no other header attribute than
 render_karma.py's `EXR_ATTRIBUTES`: Blender's own record the time and the file's path. The
 sidecar records Blender's version and build hash, and the device's kind, not its name.
@@ -57,6 +57,7 @@ sidecar records Blender's version and build hash, and the device's kind, not its
 import argparse
 import json
 import math
+import os
 import shutil
 import sys
 import time
@@ -94,6 +95,8 @@ IMAGE = "ND_image_color3"
 UV = "ND_geompropvalue_vector2"
 DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
 # MaterialX's texture color spaces, as Blender's OCIO config names them.
+# Files whose float pixels Cycles keeps at their own precision.
+FLOAT_FORMATS = {"OPEN_EXR", "OPEN_EXR_MULTILAYER", "HDR"}
 TEXTURE_SPACES = {
     "srgb_texture": "sRGB",
     "srgb_displayp3": "Display P3",
@@ -218,25 +221,38 @@ def producer(usd_input):
     return UsdShade.Shader(attrs[0].GetPrim())
 
 
-def float_texture(path, space):
+def ocio_config():
+    """Blender's color configuration: $OCIO's, or the one it ships."""
+    if ocio_config.config is None:
+        path = os.environ.get("OCIO") or bpy.utils.system_resource(
+            "DATAFILES", path="colormanagement/config.ocio"
+        )
+        ocio_config.config = ocio.Config.CreateFromFile(path)
+    return ocio_config.config
+
+
+ocio_config.config = None
+
+
+def float_texture(path, space, what):
     """The texture as a float image in the working space. Cycles keeps an 8-bit texture that
     it has to convert as half floats, which moves albedos by up to 1e-3, so the script
-    converts it at full precision with Blender's own color configuration."""
+    converts it at full precision with Blender's color configuration. Alpha becomes 1, as an
+    `image` node of type color3 drops it."""
     source = bpy.data.images.load(str(path), check_existing=False)
     source.colorspace_settings.name = space
+    if space == "Non-Color" or source.file_format in FLOAT_FORMATS:
+        return source  # data, or float pixels Cycles keeps as they are
     if source.is_float:
-        return source
+        fail(f"{what}: a 16-bit {source.file_format} file, which Cycles rounds to half floats")
     width, height = source.size
     rgba = np.empty(width * height * 4, dtype=np.float32)
     source.pixels.foreach_get(rgba)
     rgba = rgba.reshape(-1, 4)
     rgb = np.ascontiguousarray(rgba[:, :3])
-    config = ocio.Config.CreateFromFile(
-        str(Path(bpy.utils.resource_path("LOCAL")) / "datafiles/colormanagement/config.ocio")
-    )
-    config.getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
-    # Blender's float images hold associated alpha, its 8-bit ones unassociated.
-    rgba[:, :3] = rgb * rgba[:, 3:]
+    ocio_config().getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
+    rgba[:, :3] = rgb
+    rgba[:, 3] = 1.0
     image = bpy.data.images.new(
         f"{source.name} {WORKING_SPACE}", width, height, alpha=True, float_buffer=True
     )
@@ -252,6 +268,8 @@ def image_node(tree, shader, images, scene_dir):
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
         fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+    if "file" not in inputs:
+        fail(f"{shader.GetPath()}: no file")
     file_attr = inputs["file"].GetAttr()
     asset = file_attr.Get()
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
@@ -276,7 +294,7 @@ def image_node(tree, shader, images, scene_dir):
         source = producer(inputs["texcoord"])
         if source.GetIdAttr().Get() != UV:
             fail(f"{shader.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
-        names = {i.GetBaseName(): i for i in source.GetInputs()}
+        names = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
         if set(names) != {"geomprop"}:
             fail(f"{source.GetPath()}: inputs {sorted(names)}, not only geomprop")
         uv = names["geomprop"].Get()
@@ -284,7 +302,7 @@ def image_node(tree, shader, images, scene_dir):
     # One image per file and color space, as Blender's image has one.
     key = (str(path), TEXTURE_SPACES[space])
     if key not in images:
-        images[key] = float_texture(path, TEXTURE_SPACES[space])
+        images[key] = float_texture(path, TEXTURE_SPACES[space], file_attr.GetPath())
     node = tree.nodes.new("ShaderNodeTexImage")
     node.image = images[key]
     node.interpolation = filtering
@@ -300,6 +318,7 @@ def image_node(tree, shader, images, scene_dir):
     return node, {
         "file": name,
         "color_space": TEXTURE_SPACES[space],
+        "stored_as": images[key].colorspace_settings.name,
         "interpolation": filtering,
         "extension": u,
         "uv": uv,
@@ -327,8 +346,6 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         usd_input = authored.get(name)
         if usd_input is not None and not valued(usd_input):
             usd_input = None  # declared without a value: the default, as orr reads it
-        if usd_input is None and name not in defaults:
-            fail(f"{what}: no value, and the nodedef gives no default")
         if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
             if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
@@ -338,6 +355,8 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             continue
         if usd_input is None and socket.type == "VECTOR":
             continue  # geometry_normal and the like: the node's default reads the geometry's
+        if usd_input is None and name not in defaults:
+            fail(f"{what}: no value, and the nodedef gives no default")
         if usd_input is not None:
             value = usd_input.GetAttr().Get()
             color = usd_input.GetAttr().GetTypeName().role == "Color"
@@ -455,6 +474,8 @@ def set_dome(world, prim):
     if image is None:
         fail(f"{file_attr.GetPath()}: not loaded")
     assign(image.colorspace_settings, "name", TEXTURE_SPACES[space])
+    if image.file_format not in FLOAT_FORMATS:
+        fail(f"{file_attr.GetPath()}: a {image.file_format} file; the script takes float domes")
     built["texture"] = {
         "file": Path(file_attr.Get().resolvedPath).name,
         "color_space": TEXTURE_SPACES[space],
@@ -492,8 +513,8 @@ class OrrImport(bpy.types.USDHook):
         built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
         images = {}
         defaults = None
-        # Every prim, classes and overs too, which connections can reach.
-        everything = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
+        # Every active prim, classes and overs too, which connections can reach.
+        everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
             unvarying(prim)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
