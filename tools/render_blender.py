@@ -1,0 +1,784 @@
+"""Renders and checks the Blender Cycles references of scenes, as tools/render_karma.py does
+Karma's. Run it with Blender 5.4 or later, whose Cycles has an OpenPBR BSDF and which brings
+pxr, OpenImageIO, PyOpenColorIO and numpy:
+
+    blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
+        scenes/calibration/sun.usda [more scenes ...]
+    blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
+        --stale scenes/calibration/*.usda
+
+Scenes and their test data are render_karma.py's, and so are the checks, the replicas and their
+seeds: each scene's `karma` settings (`spp`, `replicas`) say how much to render, and a furnace
+scene has no reference. `--device` picks Cycles' device: OPTIX (the default), CUDA, HIP, METAL,
+ONEAPI or CPU. Each reference goes to the scene's path under `build/blender/`, with `.ref` for
+`.usda`: `0.exr`, `1.exr`, ... and `sidecar.json`, laid out and checked as Karma's, and kept in
+`<name>.ref.partial/` if it fails. It has no `aovs.exr`, which orr doesn't read. The sidecar's
+`render_key` hashes the scene without its test data, every file it reads, the Blender scene the
+script builds from it (what it sets on materials, lights and the world), the settings below,
+the seeds, the rendering space, and Blender's version and build. `--stale` lists the scenes
+whose reference is missing a file, has another key, or was checked against other regions or
+criteria, and renders nothing. Every scene must pass tools/lint_scenes.py's checks first.
+
+Blender's USD importer reads the scene's meshes, transforms and camera. Where it reads a scene
+otherwise than orr, the script sets what it imported from the scene itself, in a USD import
+hook:
+- materials: the importer reads only UsdPreviewSurface, so each material whose surface is
+  MaterialX's `open_pbr_surface` becomes an OpenPBR BSDF node with the same inputs. An input is
+  a value, or an `image` node (`ND_image_color3`) whose texture coordinates are a
+  `geompropvalue` UV set or the default one. An input the shader doesn't give a value takes
+  the nodedef's default, unconverted, as orr's working-space default is (only
+  `subsurface_radius_scale`'s isn't gray). `transmission_depth` and `subsurface_radius` are in
+  OpenPBR's centimeters, as a USD input states no unit;
+- lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
+  intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
+  Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
+  as a rect or sphere light's, or a point's intensity, each divided by its area where
+  `normalize` is on. A SphereLight with `treatAsPoint` emits as the sphere it stands for, `L π
+  r²` candela, as orr reads it and render_karma.py renders it;
+- the camera sees domes and distant light discs, as orr's sky pixels do, and not sphere or rect
+  lights, which orr's camera rays pass through;
+- domes: the importer makes the world's background from a DomeLight's texture and orientation;
+  the script sets its strength and, for an untextured dome, its color.
+
+The settings make Cycles render what orr's reference mode does, with nothing that biases it: a
+fixed number of samples in every pixel and no adaptive sampling, no denoising, no clamping of
+bright samples, no glossy filter, caustics traced, no light threshold, path guiding off, a
+1-pixel box pixel filter, and 64 bounces of each kind.
+
+Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
+colors are linear Rec.709, which the script converts, and it converts each texture but a raw
+one from the color space it states to a 32-bit float image in the working space, with Blender's
+color configuration, as Cycles would convert it at the file's precision or in half floats. Each
+replica is linear, scene-referred radiance in nits, in linear Rec.2020, with Rec.2020
+chromaticities and no other header attribute than render_karma.py's `EXR_ATTRIBUTES`: Blender's
+own record the time and the file's path. The sidecar records Blender's version and build hash,
+and the device's kind, not its name.
+"""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import bpy
+import numpy as np
+import OpenImageIO as oiio
+import PyOpenColorIO as ocio
+from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lint_scenes import AUTHORED_SPACE, SceneError, lint
+from render_karma import (
+    BT2087,
+    CRITERIA,
+    REC2020,
+    check,
+    dependencies_digest,
+    git,
+    read_rgb,
+    reference_dir,
+    replace,
+    rewrite_exr,
+    scene_digest,
+    seeds,
+)
+
+RENDERER = "blender"
+WORKING_SPACE = "Linear Rec.2020"
+RENDERING_SPACE = "lin_rec2020_scene"
+DEPTH = 64
+OPEN_PBR = "ND_open_pbr_surface_surfaceshader"
+IMAGE = "ND_image_color3"
+UV = "ND_geompropvalue_vector2"
+DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
+# MaterialX's texture color spaces, as Blender's OCIO config names them.
+TEXTURE_SPACES = {
+    "srgb_texture": "sRGB",
+    "srgb_displayp3": "Display P3",
+    "lin_rec709": "Linear Rec.709",
+    "lin_rec709_scene": "Linear Rec.709",
+    "lin_rec2020": "Linear Rec.2020",
+    "lin_rec2020_scene": "Linear Rec.2020",
+    "acescg": "ACEScg",
+    "lin_ap1_scene": "ACEScg",
+    "raw": "Non-Color",
+}
+FILTERS = {"closest": "Closest", "linear": "Linear", "cubic": "Cubic"}
+ADDRESS_MODES = {"clamp": "EXTEND", "periodic": "REPEAT", "mirror": "MIRROR", "constant": "CLIP"}
+# The image node's inputs the script maps; any other authored one fails.
+IMAGE_INPUTS = {"file", "filtertype", "uaddressmode", "vaddressmode", "texcoord"}
+# `open_pbr_surface` lengths, which OpenPBR states in centimeters when the input gives no unit,
+# as USD inputs don't; Blender takes them in meters.
+LENGTHS = {"transmission_depth", "subsurface_radius"}
+CENTIMETER = 0.01
+
+# Cycles' scene settings.
+SETTINGS = {
+    "use_adaptive_sampling": False,
+    "use_denoising": False,
+    "time_limit": 0.0,
+    "use_animated_seed": False,
+    "sample_clamp_direct": 0.0,
+    "sample_clamp_indirect": 0.0,
+    # Filter Glossy.
+    "blur_glossy": 0.0,
+    "caustics_reflective": True,
+    "caustics_refractive": True,
+    "light_sampling_threshold": 0.0,
+    "use_guiding": False,
+    "pixel_filter_type": "BOX",
+    "filter_width": 1.0,
+    "max_bounces": DEPTH,
+    "diffuse_bounces": DEPTH,
+    "glossy_bounces": DEPTH,
+    "transmission_bounces": DEPTH,
+    "volume_bounces": DEPTH,
+    "transparent_max_bounces": DEPTH,
+}
+
+
+def fail(msg):
+    raise SystemExit(f"render_blender.py: {msg}")
+
+
+def working_color(attr):
+    """A color attribute's value in the working space. lint_scenes.py has checked that it
+    states its color space."""
+    space = Usd.ColorSpaceAPI.ComputeColorSpaceName(attr, None)
+    if space != AUTHORED_SPACE:
+        fail(f"{attr.GetPath()}: a color in {space!r}, where the script reads {AUTHORED_SPACE}")
+    return (BT2087 @ np.asarray(attr.Get(), dtype=np.float64)).tolist()
+
+
+def assign(owner, name, value):
+    """Sets a Blender property and fails where Blender keeps another value, as it clamps one
+    outside the property's range."""
+    setattr(owner, name, value)
+    got = getattr(owner, name)
+    if isinstance(value, (bool, str)) or value is None:
+        same = got == value
+    else:
+        same = np.allclose(np.asarray(got, dtype=np.float64), value, rtol=1e-6, atol=0.0)
+    if not same:
+        fail(f"{owner!r}.{name} is {got!r} where the scene gives {value!r}")
+    return got
+
+
+def world_scale(prim):
+    """The uniform scale of the prim's world transform; fails on a non-uniform or sheared one."""
+    world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    linear = np.array([[world[i][j] for j in range(3)] for i in range(3)])
+    gram = linear @ linear.T
+    square = np.trace(gram) / 3.0
+    if not np.allclose(gram, square * np.eye(3), rtol=0.0, atol=1e-6 * square):
+        fail(f"{prim.GetPath()}: under a non-uniform scale or a shear")
+    return float(np.sqrt(square))
+
+
+def unvarying(prim):
+    """Fails on a prim with an attribute that varies in time, as the script reads the default
+    time and Blender's importer the render frame."""
+    for attr in prim.GetAttributes():
+        if attr.GetNumTimeSamples() or attr.ValueMightBeTimeVarying():
+            fail(f"{attr.GetPath()}: has time samples, and the script reads the default time")
+
+
+def open_pbr_defaults():
+    """`open_pbr_surface`'s inputs and their defaults, from its MaterialX nodedef, which orr
+    and Karma take an input the scene doesn't author from."""
+    node = Sdr.Registry().GetShaderNodeByIdentifier(OPEN_PBR)
+    if node is None:
+        fail(f"pxr's shader registry has no {OPEN_PBR}")
+    defaults = {}
+    for name in node.GetShaderInputNames():
+        value = node.GetShaderInput(name).GetDefaultValue()
+        if value is not None:
+            defaults[name] = value
+    return defaults
+
+
+def socket_name(name):
+    """The OpenPBR BSDF node's socket for an `open_pbr_surface` input: `specular_ior` is
+    `Specular IOR`."""
+    return " ".join("IOR" if w == "ior" else w.capitalize() for w in name.split("_"))
+
+
+def valued(usd_input):
+    """Whether a shader input has a value or a connection, which orr reads it by."""
+    return usd_input.HasConnectedSource() or usd_input.GetAttr().HasValue()
+
+
+def producer(usd_input):
+    """The shader whose output an input reads, through node graphs."""
+    attrs = usd_input.GetValueProducingAttributes()
+    if len(attrs) != 1 or not UsdShade.Output.IsOutput(attrs[0]):
+        fail(f"{usd_input.GetAttr().GetPath()}: not connected to one shader output")
+    unvarying(attrs[0].GetPrim())  # the stage walk skips inactive prims
+    return UsdShade.Shader(attrs[0].GetPrim())
+
+
+def ocio_config():
+    """Blender's color configuration: $OCIO's, or the one it ships."""
+    if ocio_config.config is None:
+        path = os.environ.get("OCIO") or bpy.utils.system_resource(
+            "DATAFILES", path="colormanagement/config.ocio"
+        )
+        if not path or not Path(path).is_file():
+            fail(f"no OCIO config at {path!r}")
+        ocio_config.config = ocio.Config.CreateFromFile(path)
+    return ocio_config.config
+
+
+ocio_config.config = None
+
+
+def float_texture(path, space, what):
+    """The texture as a 32-bit float image in the working space. Cycles keeps a texture it
+    has to convert at the file's precision, or as half floats for 8-bit files, which moves
+    albedos by up to 1e-3, so the script converts it in float with Blender's color
+    configuration. Alpha becomes 1, as an `image` node of type color3 drops it."""
+    if space == "Non-Color":
+        return bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
+    buf = oiio.ImageBuf(str(path))
+    spec = buf.spec()
+    pixels = buf.get_pixels(oiio.FLOAT)
+    if buf.has_error or pixels is None:
+        fail(f"{what}: {buf.geterror()}")
+    pixels = np.asarray(pixels, dtype=np.float32).reshape(spec.height, spec.width, -1)
+    if pixels.shape[2] < 3:
+        pixels = np.repeat(pixels[..., :1], 3, axis=2)  # gray, with or without alpha
+    # Blender's rows run bottom up.
+    rgb = np.ascontiguousarray(pixels[::-1, :, :3].reshape(-1, 3))
+    if space != WORKING_SPACE:
+        ocio_config().getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
+    rgba = np.ones((rgb.shape[0], 4), dtype=np.float32)
+    rgba[:, :3] = rgb
+    image = bpy.data.images.new(
+        f"{path.name} {WORKING_SPACE}", spec.width, spec.height, alpha=True, float_buffer=True
+    )
+    image.colorspace_settings.name = WORKING_SPACE
+    image.pixels.foreach_set(rgba.ravel())
+    return image
+
+
+def image_node(tree, shader, images, scene_dir):
+    """An Image Texture node for an `image` shader, and what it maps, for the render key."""
+    inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
+    extra = set(inputs) - IMAGE_INPUTS
+    if extra:
+        fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+    if "file" not in inputs:
+        fail(f"{shader.GetPath()}: no file")
+    file_attr = inputs["file"].GetAttr()
+    asset = file_attr.Get()
+    space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
+    if space not in TEXTURE_SPACES:
+        fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
+    path = Path(asset.resolvedPath)
+    if not path.is_file():
+        fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
+
+    def token(name, default, table):
+        value = inputs[name].Get() if name in inputs else default
+        if value not in table:
+            fail(f"{shader.GetPath()}: {name} {value!r}, which the script doesn't map")
+        return table[value]
+
+    filtering = token("filtertype", "linear", FILTERS)
+    u, v = (token(n, "periodic", ADDRESS_MODES) for n in ("uaddressmode", "vaddressmode"))
+    if u != v:
+        fail(f"{shader.GetPath()}: address modes {u} and {v}; Blender's image has one")
+    uv = None
+    if "texcoord" in inputs:
+        source = producer(inputs["texcoord"])
+        if source.GetIdAttr().Get() != UV:
+            fail(f"{shader.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
+        names = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
+        if set(names) != {"geomprop"}:
+            fail(f"{source.GetPath()}: inputs {sorted(names)}, not only geomprop")
+        uv = names["geomprop"].Get()
+
+    # One image per file and color space, as Blender's image has one.
+    key = (str(path), TEXTURE_SPACES[space])
+    if key not in images:
+        images[key] = float_texture(path, TEXTURE_SPACES[space], file_attr.GetPath())
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = images[key]
+    node.interpolation = filtering
+    node.extension = u
+    if uv is not None:
+        uv_node = tree.nodes.new("ShaderNodeUVMap")
+        uv_node.uv_map = uv
+        tree.links.new(uv_node.outputs["UV"], node.inputs["Vector"])
+    try:
+        name = path.relative_to(scene_dir).as_posix()
+    except ValueError:
+        name = path.name
+    return node, {
+        "file": name,
+        "color_space": TEXTURE_SPACES[space],
+        "stored_as": images[key].colorspace_settings.name,
+        "interpolation": filtering,
+        "extension": u,
+        "uv": uv,
+    }
+
+
+def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
+    """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
+    `defaults` for those it doesn't author, and returns what it set."""
+    if bl_material.node_tree is None:
+        bl_material.use_nodes = True
+    tree = bl_material.node_tree
+    tree.nodes.clear()
+    bsdf = tree.nodes.new("ShaderNodeBsdfOpenPBR")
+    out = tree.nodes.new("ShaderNodeOutputMaterial")
+    out.target = "ALL"
+    tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    authored = {i.GetBaseName(): i for i in shader.GetInputs()}
+    mapped = {}
+    for name in sorted(set(defaults) | set(authored)):
+        what = authored[name].GetAttr().GetPath() if name in authored else f"{OPEN_PBR}.{name}"
+        socket = bsdf.inputs.get(socket_name(name))
+        if socket is None:
+            fail(f"{what}: the OpenPBR BSDF node has no socket {socket_name(name)!r}")
+        usd_input = authored.get(name)
+        if usd_input is not None and not valued(usd_input):
+            usd_input = None  # declared without a value: the default, as orr reads it
+        if usd_input is not None and usd_input.HasConnectedSource():
+            source = producer(usd_input)
+            if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
+                fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {IMAGE}")
+            node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
+            tree.links.new(node.outputs["Color"], socket)
+            continue
+        if usd_input is None and socket.type == "VECTOR":
+            continue  # geometry_normal and the like: the node's default reads the geometry's
+        if usd_input is None and name not in defaults:
+            fail(f"{what}: no value, and the nodedef gives no default")
+        if usd_input is not None:
+            value = usd_input.GetAttr().Get()
+            color = usd_input.GetAttr().GetTypeName().role == "Color"
+        else:
+            value, color = defaults[name], socket.type == "RGBA"
+        if socket.type == "RGBA":
+            if not color:
+                fail(f"{what}: not a color, for the color socket {socket.name!r}")
+            # Unauthored defaults go in as they are, as orr takes them in its working space;
+            # the only one that isn't gray is subsurface_radius_scale.
+            rgb = working_color(usd_input.GetAttr()) if usd_input is not None else list(value)
+            mapped[socket.name] = list(assign(socket, "default_value", (*rgb, 1.0)))[:3]
+            continue
+        if color or not isinstance(value, (bool, int, float)):
+            fail(f"{what}: {value!r}, not a scalar, for the {socket.type} socket {socket.name!r}")
+        if socket.type == "BOOLEAN":
+            mapped[socket.name] = assign(socket, "default_value", bool(value))
+        elif socket.type == "VALUE":
+            scale = CENTIMETER if name in LENGTHS else 1.0
+            mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
+        else:
+            fail(f"{what}: a {socket.type} socket, which the script doesn't set")
+    return mapped
+
+
+def set_light(obj, prim):
+    """Gives the light UsdLux's radiance, and returns what it set; see the module's doc."""
+    for attr in prim.GetAttributes():
+        name = attr.GetName()
+        if attr.HasAuthoredValue() and name.startswith(("inputs:shaping:", "inputs:shadow:")):
+            fail(f"{attr.GetPath()}: authored, which the script doesn't map")
+    kinds = {UsdLux.DistantLight: "SUN", UsdLux.RectLight: "AREA", UsdLux.SphereLight: "POINT"}
+    kind = next((k for t, k in kinds.items() if prim.IsA(t)), None)
+    if kind is None:
+        fail(f"{prim.GetPath()}: a {prim.GetTypeName()} light, which the script doesn't map")
+    if obj.type != "LIGHT" or obj.data.type != kind:
+        fail(f"{prim.GetPath()}: imported as {obj.type} {getattr(obj.data, 'type', '')}")
+    light = obj.data
+    api = UsdLux.LightAPI(prim)
+    if api.GetEnableColorTemperatureAttr().Get():
+        fail(f"{prim.GetPath()}: a color temperature, which the script doesn't map")
+    radiance = api.GetIntensityAttr().Get() * 2.0 ** api.GetExposureAttr().Get()
+    normalize = bool(api.GetNormalizeAttr().Get())
+    set_ = {
+        "type": kind,
+        "color": list(assign(light, "color", working_color(api.GetColorAttr()))),
+        "exposure": assign(light, "exposure", 0.0),
+        "normalize": assign(light, "normalize", normalize),
+        "diffuse_factor": assign(light, "diffuse_factor", api.GetDiffuseAttr().Get()),
+        "specular_factor": assign(light, "specular_factor", api.GetSpecularAttr().Get()),
+    }
+    if kind == "SUN":
+        if normalize:
+            fail(f"{prim.GetPath()}: a normalized distant light, which the script can't map")
+        angle = math.radians(UsdLux.DistantLight(prim).GetAngleAttr().Get())
+        set_["angle"] = assign(light, "angle", angle)
+        set_["energy"] = assign(light, "energy", radiance)
+        set_["visible_camera"] = assign(obj, "visible_camera", True)
+    elif kind == "AREA":
+        if light.shape != "RECTANGLE":
+            fail(f"{prim.GetPath()}: imported as a {light.shape} area light")
+        if UsdLux.RectLight(prim).GetTextureFileAttr().Get():
+            fail(f"{prim.GetPath()}: a textured rect light, which the script doesn't map")
+        set_["energy"] = assign(light, "energy", radiance * math.pi)
+        set_["visible_camera"] = assign(obj, "visible_camera", False)
+    else:
+        sphere = UsdLux.SphereLight(prim)
+        # Blender's point radius takes no scale from its object, so the scene's must be 1.
+        scale = world_scale(prim)
+        if abs(scale - 1.0) > 1e-6:
+            fail(f"{prim.GetPath()}: a sphere light under a scale of {scale}")
+        radius = sphere.GetRadiusAttr().Get()
+        set_["soft_falloff"] = assign(light, "use_soft_falloff", False)
+        if sphere.GetTreatAsPointAttr().Get():
+            if normalize:
+                fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
+            if not radius > 0.0:
+                fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
+            set_["radius"] = assign(light, "shadow_soft_size", 0.0)
+            set_["energy"] = assign(light, "energy", radiance * math.pi * radius**2 * math.pi)
+        else:
+            set_["radius"] = assign(light, "shadow_soft_size", radius)
+            set_["energy"] = assign(light, "energy", radiance * math.pi)
+        set_["visible_camera"] = assign(obj, "visible_camera", False)
+    return set_
+
+
+def set_dome(world, prim):
+    """Sets the world's background strength from the DomeLight, and its color when it has no
+    texture."""
+    api = UsdLux.LightAPI(prim)
+    nodes = world.node_tree.nodes
+    background = next((n for n in nodes if n.type == "BACKGROUND"), None)
+    textures = [n for n in nodes if n.type == "TEX_ENVIRONMENT"]
+    textured = bool(UsdLux.DomeLight(prim).GetTextureFileAttr().Get())
+    if background is None or len(textures) != int(textured):
+        fail(f"{prim.GetPath()}: imported as {len(textures)} environment textures")
+    color = working_color(api.GetColorAttr())
+    strength = api.GetIntensityAttr().Get() * 2.0 ** api.GetExposureAttr().Get()
+    built = {"strength": assign(background.inputs["Strength"], "default_value", strength)}
+    if not textured:
+        built["color"] = list(assign(background.inputs["Color"], "default_value", (*color, 1.0)))
+        return built
+    if not np.allclose(color, 1.0):
+        fail(f"{prim.GetPath()}: a tinted textured dome, which the script doesn't map")
+    dome = UsdLux.DomeLight(prim)
+    # UsdLux's fallback, automatic, reads a lat-long file as lat-long, as orr does.
+    if dome.GetTextureFormatAttr().Get() not in ("automatic", "latlong"):
+        fail(f"{prim.GetPath()}: texture:format {dome.GetTextureFormatAttr().Get()}, not latlong")
+    file_attr = dome.GetTextureFileAttr()
+    space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
+    if space not in TEXTURE_SPACES:
+        fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
+    path = Path(file_attr.Get().resolvedPath)
+    if not path.is_file():
+        fail(f"{file_attr.GetPath()}: {file_attr.Get().path} doesn't resolve")
+    image = float_texture(path, TEXTURE_SPACES[space], file_attr.GetPath())
+    textures[0].image = image
+    built["texture"] = {
+        "file": path.name,
+        "color_space": TEXTURE_SPACES[space],
+        "stored_as": image.colorspace_settings.name,
+        "interpolation": textures[0].interpolation,
+        "rotation": list(
+            next(n for n in nodes if n.type == "MAPPING").inputs["Rotation"].default_value
+        ),
+    }
+    return built
+
+
+class OrrImport(bpy.types.USDHook):
+    """Sets what Blender's USD importer reads otherwise than orr; see the module's doc."""
+
+    bl_idname = "orr_import"
+    bl_label = "orr reference"
+    built = None
+
+    @staticmethod
+    def on_import(context):
+        stage = context.get_stage()
+        ids = {str(path): list(items) for path, items in context.get_prim_map().items()}
+        scene_dir = Path(stage.GetRootLayer().realPath).parent
+
+        def imported(prim, kind):
+            found = [i for i in ids.get(str(prim.GetPath()), []) if isinstance(i, kind)]
+            if not found:
+                fail(f"{prim.GetPath()}: the importer made no {kind.__name__}")
+            return found[0]
+
+        # The light mappings take sizes in the scene's unit as Blender's meters. A layer that
+        # doesn't author metersPerUnit is in USD's fallback, centimeters.
+        if UsdGeom.GetStageMetersPerUnit(stage) != 1.0:
+            fail(f"{stage.GetRootLayer().identifier}: metersPerUnit isn't 1")
+        built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
+        images = {}
+        defaults = None
+        # Every active prim, classes and overs too, which connections can reach.
+        everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
+            unvarying(prim)
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+            path = str(prim.GetPath())
+            if prim.IsInstanceProxy() and (
+                prim.IsA(UsdShade.Material) or prim.HasAPI(UsdLux.LightAPI)
+            ):
+                fail(f"{path}: a material or light in an instance, which the script can't set")
+            if prim.IsA(UsdShade.Material):
+                shader, _, _ = UsdShade.Material(prim).ComputeSurfaceSource("mtlx")
+                if not shader or shader.GetIdAttr().Get() != OPEN_PBR:
+                    fail(f"{path}: a surface that isn't {OPEN_PBR}")
+                # The importer makes only the materials something binds.
+                materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
+                if materials:
+                    defaults = defaults or open_pbr_defaults()
+                    built["materials"][path] = open_pbr_material(
+                        materials[0], shader, defaults, images, scene_dir
+                    )
+            elif prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DomeLight_1):
+                if built["world"] is not None:
+                    fail(f"{path}: a second dome")
+                built["world"] = set_dome(bpy.context.scene.world, prim)
+            elif prim.HasAPI(UsdLux.LightAPI):
+                built["lights"][path] = set_light(imported(prim, bpy.types.Object), prim)
+        OrrImport.built = built
+        return True
+
+
+def use_device(scene, device):
+    if device is None:
+        return
+    if device == "CPU":
+        scene.cycles.device = "CPU"
+        return
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = device
+    prefs.refresh_devices()
+    used = False
+    for d in prefs.devices:
+        d.use = d.type == device
+        used |= d.use
+    if not used:
+        fail(f"no {device} device")
+    scene.cycles.device = "GPU"
+
+
+def build(path, camera, extent, spp, device):
+    """Blender's scene for the USD scene, and what the script set in it."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.wm.set_working_color_space(convert_colors=False, working_space=WORKING_SPACE)
+    if bpy.data.colorspace.working_space != WORKING_SPACE:
+        fail(f"the working space is {bpy.data.colorspace.working_space}, not {WORKING_SPACE}")
+    scene = bpy.context.scene
+    # The importer builds a dome into the scene's world; with none, the background is black.
+    world = scene.world = bpy.data.worlds.new("World")
+    if world.node_tree is None:
+        world.use_nodes = True
+    background = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+    background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    background.inputs["Strength"].default_value = 0.0
+
+    OrrImport.built = None
+    result = bpy.ops.wm.usd_import(filepath=str(path))
+    built = OrrImport.built
+    if result != {"FINISHED"} or built is None:
+        fail(f"{path}: import {result}")
+    ids = built.pop("ids")
+    cameras = [i for i in ids.get(str(camera), []) if isinstance(i, bpy.types.Object)]
+    if not cameras:
+        fail(f"{camera}: not imported")
+    scene.camera = cameras[0]
+    data = scene.camera.data
+    built["camera"] = {
+        "lens": data.lens,
+        "sensor": [data.sensor_width, data.sensor_height, data.sensor_fit],
+        "shift": [data.shift_x, data.shift_y],
+        "clip": [data.clip_start, data.clip_end],
+        "dof": data.dof.use_dof,
+        "matrix": [list(row) for row in scene.camera.matrix_world],
+    }
+
+    scene.render.engine = "CYCLES"
+    use_device(scene, device)
+    scene.cycles.samples = spp
+    for name, value in SETTINGS.items():
+        setattr(scene.cycles, name, value)
+        if getattr(scene.cycles, name) != value:
+            fail(f"Cycles' {name} is {getattr(scene.cycles, name)!r}, not {value!r}")
+    render = scene.render
+    render.resolution_x, render.resolution_y = extent
+    render.resolution_percentage = 100
+    render.pixel_aspect_x = render.pixel_aspect_y = 1.0
+    render.film_transparent = False
+    render.use_border = False
+    render.use_persistent_data = True
+    image = render.image_settings
+    image.file_format = "OPEN_EXR"
+    image.color_mode = "RGB"
+    image.color_depth = "32"
+    image.exr_codec = "ZIP"
+    image.color_management = "OVERRIDE"
+    image.linear_colorspace_settings.name = WORKING_SPACE
+    return scene, built
+
+
+def blender_version():
+    return {"version": bpy.app.version_string, "build": bpy.app.build_hash.decode()}
+
+
+def render_key(path, header, built):
+    """What a reference's pixels depend on, hashed: see the module's doc."""
+    key = scene_digest(path)
+    inputs = {
+        "built": built,
+        "settings": SETTINGS,
+        "spp": header["karma"]["spp"],
+        "extent": header["extent"],
+        "seeds": seeds(header["karma"]["replicas"]),
+        "rendering_space": RENDERING_SPACE,
+        "blender": blender_version(),
+        "ocio": ocio_config().getCacheID(),
+    }
+    key.update(json.dumps(inputs, sort_keys=True).encode())
+    key.update(dependencies_digest(path).encode())
+    return key.hexdigest()
+
+
+def prepare(scene_path, device):
+    """The scene's header, Blender scene, what the script set in it and its render key, once
+    tools/lint_scenes.py's checks pass. None for a furnace scene."""
+    _, camera, header = lint(scene_path)
+    if header["karma"] is None:
+        return header, None, None, None
+    scene, built = build(
+        scene_path, camera.GetPath(), header["extent"], header["karma"]["spp"], device
+    )
+    return header, scene, built, render_key(scene_path, header, built)
+
+
+def stale(scene_path):
+    # The key leaves the device out, as it renders the same image, so stale needs none.
+    header, _, _, key = prepare(scene_path, None)
+    if key is None:
+        return False
+    directory = reference_dir(scene_path, RENDERER)
+    try:
+        sidecar = json.loads((directory / "sidecar.json").read_text())
+        present = all((directory / f).is_file() for f in sidecar["replicas"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+    return (
+        not present
+        or sidecar.get("render_key") != key
+        or sidecar.get("regions") != header["regions"]
+        or sidecar.get("criteria") != CRITERIA
+    )
+
+
+def render(scene_path, device, provenance):
+    header, scene, built, key = prepare(scene_path, device)
+    scene_id = header["id"]
+    if key is None:
+        print(f"{scene_id}: a furnace scene, which has no reference")
+        return True
+    spp, replicas = header["karma"]["spp"], header["karma"]["replicas"]
+
+    done = reference_dir(scene_path, RENDERER)
+    out = done.with_name(done.name + ".partial")
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    seconds = []
+    for k, seed in enumerate(seeds(replicas)):
+        scene.cycles.seed = seed
+        scene.render.filepath = str(out / f"{k}.exr")
+        start = time.monotonic()
+        bpy.ops.render.render(write_still=True)
+        seconds.append(time.monotonic() - start)
+        if not (out / f"{k}.exr").is_file():
+            fail(f"{out / f'{k}.exr'}: not written")
+        rewrite_exr(out / f"{k}.exr", {"C": True})
+        print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s", flush=True)
+
+    sidecar = {
+        "scene": scene_id,
+        "oracle": RENDERER,
+        "renderer": "Cycles",
+        "render_key": key,
+        "regions": header["regions"],
+        "criteria": CRITERIA,
+        "extent": header["extent"],
+        "spp": spp,
+        "seeds": seeds(replicas),
+        "render_seconds": seconds,
+        "replicas": [f"{k}.exr" for k in range(replicas)],
+        "settings": SETTINGS | {"samples": spp},
+        "built": built,
+        "chromaticities": REC2020,
+    } | provenance
+    images = [read_rgb(out / f) for f in sidecar["replicas"]]
+    checks = sidecar["checks"] = check(images, header["regions"], BT2087)
+    (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    if not checks["passed"]:
+        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
+        return False
+    replace(done, out)
+    print(
+        f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
+        "the worst tile"
+    )
+    return True
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser(prog="render_blender.py", description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--stale",
+        action="store_true",
+        help="list the scenes whose reference needs rendering, and render none",
+    )
+    parser.add_argument("--device", choices=DEVICES, default="OPTIX")
+    parser.add_argument("scenes", nargs="+", type=Path)
+    args = parser.parse_args(argv)
+    if bpy.app.version < (5, 4, 0):
+        fail(f"Blender {bpy.app.version_string} has no OpenPBR BSDF; it needs 5.4 or later")
+    bpy.utils.register_class(OrrImport)
+    scenes = [scene.resolve() for scene in args.scenes]
+    if args.stale:
+        for scene in scenes:
+            if stale(scene):
+                print(scene)
+        return
+    # Every scene first, so that a bad one fails before anything renders.
+    for scene in scenes:
+        prepare(scene, None)
+    provenance = {
+        "blender_version": bpy.app.version_string,
+        "blender_build": bpy.app.build_hash.decode(),
+        "device": args.device,
+        "rendering_space": RENDERING_SPACE,
+        "script_commit": git("rev-parse", "HEAD"),
+        # Whether the scripts differ from that commit, which then doesn't name what made this.
+        "script_dirty": bool(
+            git(
+                "status",
+                "--porcelain",
+                "--",
+                *(str(Path(__file__).resolve().with_name(n)) for n in SCRIPTS),
+            )
+        ),
+    }
+    passed = [render(scene, args.device, provenance) for scene in scenes]
+    sys.exit(0 if all(passed) else 1)
+
+
+SCRIPTS = ("render_blender.py", "render_karma.py", "lint_scenes.py")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SceneError as e:
+        fail(str(e))

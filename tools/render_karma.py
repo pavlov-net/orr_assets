@@ -291,13 +291,7 @@ def outputs(k, prefix=""):
 
 def render_key(path, header, states, karma_version, matrix):
     """What a reference's pixels depend on, hashed: see the module's doc."""
-    copy = Sdf.Layer.CreateAnonymous(".usda")
-    copy.TransferContent(Sdf.Layer.FindOrOpen(str(path)))
-    data = dict(copy.customLayerData)
-    data.pop("orr", None)
-    copy.customLayerData = data
-    copy.documentation = ""
-    key = hashlib.sha256(copy.ExportToString().encode())
+    key = scene_digest(path)
     # Replica 0's layer of each state holds the settings, the render vars and the light
     # overrides. Its path to the scene, hashed above, says only where the reference is written.
     for state in states:
@@ -322,6 +316,24 @@ def render_key(path, header, states, karma_version, matrix):
     if header["shot"] is not None:
         inputs["frames"] = header["shot"]["references"]
     key.update(json.dumps(inputs, sort_keys=True).encode())
+    key.update(dependencies_digest(path).encode())
+    return key.hexdigest()
+
+
+def scene_digest(path):
+    """A hash of the scene without its test data: its `orr` header and its `doc`."""
+    copy = Sdf.Layer.CreateAnonymous(".usda")
+    copy.TransferContent(Sdf.Layer.FindOrOpen(str(path)))
+    data = dict(copy.customLayerData)
+    data.pop("orr", None)
+    copy.customLayerData = data
+    copy.documentation = ""
+    return hashlib.sha256(copy.ExportToString().encode())
+
+
+def dependencies_digest(path):
+    """Every file the scene reads besides itself, by its path from the scene, and its sha256,
+    one to a line."""
     layers, assets, unresolved = UsdUtils.ComputeAllDependencies(Sdf.AssetPath(str(path)))
     if unresolved:
         fail(f"{path}: unresolved {list(unresolved)}")
@@ -330,13 +342,14 @@ def render_key(path, header, states, karma_version, matrix):
         file = os.path.realpath(file)
         files[os.path.normcase(file)] = Path(file)
     files.pop(os.path.normcase(os.path.realpath(path)), None)
+    lines = []
     for file in sorted(files.values()):
         try:
             name = os.path.relpath(file, path.parent).replace(os.sep, "/")
         except ValueError:  # on another drive
             name = str(file)
-        key.update(f"\n{name} {sha256(file)}".encode())
-    return key.hexdigest()
+        lines.append(f"\n{name} {sha256(file)}")
+    return "".join(lines)
 
 
 def light_overrides(stage):
@@ -625,16 +638,27 @@ def check(images, regions, matrix, converge=True):
     }
 
 
-def reference_dir(scene):
-    """`build/karma/` and the scene's path under `scenes/`, with `.ref` for `.usda`. The suffix
-    keeps `a.usda`'s reference from holding `a/b.usda`'s, and `a.ref.partial` from being a
-    scene's."""
+def reference_dir(scene, renderer="karma"):
+    """`build/<renderer>/` and the scene's path under `scenes/`, with `.ref` for `.usda`. The
+    suffix keeps `a.usda`'s reference from holding `a/b.usda`'s, and `a.ref.partial` from being
+    a scene's."""
     scenes = (REPO / "scenes").resolve()
     try:
         relative = scene.relative_to(scenes)
     except ValueError:
         fail(f"{scene}: not under {scenes}")
-    return REPO / "build" / "karma" / relative.with_suffix(".ref")
+    return REPO / "build" / renderer / relative.with_suffix(".ref")
+
+
+def replace(done, out):
+    """Puts the passing reference in `out` where `done` is. The old one moves aside first, so a
+    file held open in it can't leave half of it."""
+    old = done.with_name(done.name + ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    if done.exists():
+        os.replace(done, old)
+    os.replace(out, done)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def states(stage, header, cameras, lights):
@@ -823,13 +847,7 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
         failed = [r for r in results if not r["checks"]["passed"]]
         print(f"{scene_id}: FAILED, kept in {out}: {json.dumps([r['checks'] for r in failed])}")
         return False
-    # The old reference moves aside first, so a file held open in it can't leave half of it.
-    old = done.with_name(done.name + ".old")
-    shutil.rmtree(old, ignore_errors=True)
-    if done.exists():
-        os.replace(done, old)
-    os.replace(out, done)
-    shutil.rmtree(old, ignore_errors=True)
+    replace(done, out)
     for r in results:
         what = scene_id if "frame" not in r else f"{scene_id} frame {r['frame']}"
         checks = r["checks"]
