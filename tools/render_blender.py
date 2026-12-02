@@ -122,7 +122,9 @@ ADDRESS_MODES = {"clamp": "EXTEND", "periodic": "REPEAT", "mirror": "MIRROR", "c
 IMAGE_INPUTS = {"file", "filtertype", "uaddressmode", "vaddressmode", "texcoord"}
 # UsdUVTexture's wrap modes and source color spaces, as Blender names them.
 WRAP_MODES = {"clamp": "EXTEND", "repeat": "REPEAT", "mirror": "MIRROR", "black": "CLIP"}
-SOURCE_SPACES = {"raw": "Non-Color", "sRGB": "sRGB"}
+# Only raw: orr reads a channel of an sRGB file with its curve and without its primaries, where
+# converting the file to the working space would mix them.
+SOURCE_SPACES = {"raw": "Non-Color"}
 # UsdUVTexture's inputs and outputs the script maps; any other authored input fails.
 UV_TEXTURE_INPUTS = {"file", "sourceColorSpace", "st", "wrapS", "wrapT"}
 UV_TEXTURE_OUTPUTS = {"r": "Red", "g": "Green", "b": "Blue"}
@@ -297,8 +299,10 @@ def float_texture(path, space, what):
     return image
 
 
-def image_node(tree, shader, images, scene_dir):
-    """An Image Texture node for an `image` shader, and what it maps, for the render key."""
+def image_node(tree, shader, images, scene_dir, data=False):
+    """An Image Texture node for an `image` shader, and what it maps, for the render key. A
+    `data` image is read unconverted unless its file states another color space, which fails,
+    as MaterialX reads a float image's values as they are."""
     inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
@@ -308,6 +312,10 @@ def image_node(tree, shader, images, scene_dir):
     file_attr = inputs["file"].GetAttr()
     asset = file_attr.Get()
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
+    if data:
+        if file_attr.GetColorSpace() not in ("", "raw"):
+            fail(f"{file_attr.GetPath()}: a float image in {file_attr.GetColorSpace()!r}, not raw")
+        space = "raw"
     if space not in TEXTURE_SPACES:
         fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
     path = Path(asset.resolvedPath)
@@ -398,13 +406,14 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             source = producer(usd_input)
             # A float image reads the file's first channel, as MaterialX's image does.
             image = {"RGBA": IMAGE, "VALUE": IMAGE_FLOAT}.get(socket.type)
+            if image is None:
+                fail(f"{what}: connected, where the {socket.type} socket takes no texture")
             if source.GetIdAttr().Get() != image:
                 fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {image}")
             if image == IMAGE_FLOAT and name in LENGTHS:
                 fail(f"{what}: a textured length, which the script doesn't scale")
-            node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
-            if image == IMAGE_FLOAT and mapped[socket.name]["color_space"] != "Non-Color":
-                fail(f"{what}: a float image that isn't raw, which MaterialX reads unconverted")
+            data = image == IMAGE_FLOAT
+            node, mapped[socket.name] = image_node(tree, source, images, scene_dir, data)
             color = node.outputs["Color"]
             tree.links.new(color if image == IMAGE else channel(tree, color, "Red"), socket)
             continue
@@ -534,6 +543,8 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
         else:
             scale = CENTIMETER if name in LENGTHS else 1.0
             mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
+    if threshold is not None and threshold.HasConnectedSource():
+        fail(f"{threshold.GetAttr().GetPath()}: connected, which the script doesn't map")
     cutoff = threshold.Get() if threshold is not None else 0.0
     if opacity is None:
         return mapped
