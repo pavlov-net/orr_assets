@@ -25,8 +25,10 @@ hook:
 - materials: the importer reads only UsdPreviewSurface, so each material whose surface is
   MaterialX's `open_pbr_surface` becomes an OpenPBR BSDF node with the same inputs. An input is
   a value, or an `image` node (`ND_image_color3`) whose texture coordinates are a
-  `geompropvalue` UV set or the default one. `transmission_depth` and `subsurface_radius` are
-  in OpenPBR's centimeters, as a USD input states no unit, and the scene must be in meters;
+  `geompropvalue` UV set or the default one. An input the shader doesn't give a value takes
+  the nodedef's default, unconverted, as orr's working-space default is (only
+  `subsurface_radius_scale`'s isn't gray). `transmission_depth` and `subsurface_radius` are in
+  OpenPBR's centimeters, as a USD input states no unit;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -174,24 +176,11 @@ def world_scale(prim):
 
 
 def unvarying(prim):
-    """Fails on a prim with time samples, as the script reads values at the default time."""
+    """Fails on a prim with an attribute that varies in time, as the script reads the default
+    time and Blender's importer the render frame."""
     for attr in prim.GetAttributes():
-        if attr.GetNumTimeSamples():
-            fail(f"{attr.GetPath()}: has time samples, which the script doesn't read")
-
-
-def fixed_transform(prim):
-    """Fails on a prim whose world transform has time samples, as `world_scale` and the dome's
-    mapping read it at the default time."""
-    up = prim
-    while up and not up.IsPseudoRoot():
-        if up.IsA(UsdGeom.Xformable):
-            xformable = UsdGeom.Xformable(up)
-            if any(op.GetAttr().GetNumTimeSamples() for op in xformable.GetOrderedXformOps()):
-                fail(f"{prim.GetPath()}: the transform of {up.GetPath()} has time samples")
-            if xformable.GetResetXformStack():
-                break
-        up = up.GetParent()
+        if attr.GetNumTimeSamples() or attr.ValueMightBeTimeVarying():
+            fail(f"{attr.GetPath()}: varies in time, which the script doesn't read")
 
 
 def open_pbr_defaults():
@@ -224,7 +213,6 @@ def producer(usd_input):
 
 def image_node(tree, shader, images, scene_dir):
     """An Image Texture node for an `image` shader, and what it maps, for the render key."""
-    unvarying(shader.GetPrim())
     inputs = {i.GetBaseName(): i for i in shader.GetInputs()}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
@@ -253,7 +241,6 @@ def image_node(tree, shader, images, scene_dir):
         source = producer(inputs["texcoord"])
         if source.GetIdAttr().Get() != UV:
             fail(f"{shader.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
-        unvarying(source.GetPrim())
         names = {i.GetBaseName(): i for i in source.GetInputs()}
         if set(names) != {"geomprop"}:
             fail(f"{source.GetPath()}: inputs {sorted(names)}, not only geomprop")
@@ -289,7 +276,6 @@ def image_node(tree, shader, images, scene_dir):
 def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
     """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
     `defaults` for those it doesn't author, and returns what it set."""
-    unvarying(shader.GetPrim())
     if bl_material.node_tree is None:
         bl_material.use_nodes = True
     tree = bl_material.node_tree
@@ -306,6 +292,10 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         if socket is None:
             fail(f"{what}: the OpenPBR BSDF node has no socket {socket_name(name)!r}")
         usd_input = authored.get(name)
+        if usd_input is not None and not (
+            usd_input.HasConnectedSource() or usd_input.GetAttr().HasValue()
+        ):
+            usd_input = None  # declared without a value: the default, as orr reads it
         if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
             if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
@@ -335,8 +325,6 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         elif socket.type == "VALUE":
             scale = CENTIMETER if name in LENGTHS else 1.0
             mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
-        elif socket.type == "INT":
-            mapped[socket.name] = assign(socket, "default_value", int(value))
         else:
             fail(f"{what}: a {socket.type} socket, which the script doesn't set")
     return mapped
@@ -344,8 +332,6 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
 
 def set_light(obj, prim):
     """Gives the light UsdLux's radiance, and returns what it set; see the module's doc."""
-    unvarying(prim)
-    fixed_transform(prim)
     for attr in prim.GetAttributes():
         name = attr.GetName()
         if attr.HasAuthoredValue() and name.startswith(("inputs:shaping:", "inputs:shadow:")):
@@ -409,8 +395,6 @@ def set_light(obj, prim):
 def set_dome(world, prim):
     """Sets the world's background strength from the DomeLight, and its color when it has no
     texture."""
-    unvarying(prim)
-    fixed_transform(prim)
     api = UsdLux.LightAPI(prim)
     nodes = world.node_tree.nodes
     background = next((n for n in nodes if n.type == "BACKGROUND"), None)
@@ -468,7 +452,8 @@ class OrrImport(bpy.types.USDHook):
                 fail(f"{prim.GetPath()}: the importer made no {kind.__name__}")
             return found[0]
 
-        # Blender imports in meters, and the light and length mappings assume the scene is too.
+        # The light mappings take sizes in the scene's unit as Blender's meters. A layer that
+        # doesn't author metersPerUnit is in USD's fallback, centimeters.
         if UsdGeom.GetStageMetersPerUnit(stage) != 1.0:
             fail(f"{stage.GetRootLayer().identifier}: metersPerUnit isn't 1")
         built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
@@ -476,6 +461,7 @@ class OrrImport(bpy.types.USDHook):
         defaults = None
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
+            unvarying(prim)
             if prim.IsInstanceProxy() and (
                 prim.IsA(UsdShade.Material) or prim.HasAPI(UsdLux.LightAPI)
             ):
