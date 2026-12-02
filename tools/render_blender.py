@@ -46,10 +46,10 @@ bright samples, no glossy filter, caustics traced, no light threshold, path guid
 1-pixel box pixel filter, and 64 bounces of each kind.
 
 Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
-colors are linear Rec.709, which the script converts, and it converts 8-bit textures from the
-color space each states to float ones in the working space, with Blender's color configuration,
-as Cycles would round them to half floats; it takes 8-bit and float textures, and float domes.
-Each replica is linear, scene-referred radiance in nits, in linear Rec.2020, with Rec.2020
+colors are linear Rec.709, which the script converts, and it converts each texture but a raw
+one from the color space it states to a 32-bit float image in the working space, with Blender's
+color configuration, as Cycles would convert it at the file's precision or in half floats. Each
+replica is linear, scene-referred radiance in nits, in linear Rec.2020, with Rec.2020
 chromaticities and no other header attribute than render_karma.py's `EXR_ATTRIBUTES`: Blender's
 own record the time and the file's path. The sidecar records Blender's version and build hash,
 and the device's kind, not its name.
@@ -66,6 +66,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
+import OpenImageIO as oiio
 import PyOpenColorIO as ocio
 from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
@@ -96,8 +97,6 @@ IMAGE = "ND_image_color3"
 UV = "ND_geompropvalue_vector2"
 DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
 # MaterialX's texture color spaces, as Blender's OCIO config names them.
-# Files whose float pixels Cycles keeps at their own precision.
-FLOAT_FORMATS = {"OPEN_EXR", "OPEN_EXR_MULTILAYER", "HDR"}
 TEXTURE_SPACES = {
     "srgb_texture": "sRGB",
     "srgb_displayp3": "Display P3",
@@ -228,6 +227,8 @@ def ocio_config():
         path = os.environ.get("OCIO") or bpy.utils.system_resource(
             "DATAFILES", path="colormanagement/config.ocio"
         )
+        if not path or not Path(path).is_file():
+            fail(f"no OCIO config at {path!r}")
         ocio_config.config = ocio.Config.CreateFromFile(path)
     return ocio_config.config
 
@@ -236,30 +237,31 @@ ocio_config.config = None
 
 
 def float_texture(path, space, what):
-    """The texture as a float image in the working space. Cycles keeps an 8-bit texture that
-    it has to convert as half floats, which moves albedos by up to 1e-3, so the script
-    converts it at full precision with Blender's color configuration. Alpha becomes 1, as an
-    `image` node of type color3 drops it."""
-    source = bpy.data.images.load(str(path), check_existing=False)
-    source.colorspace_settings.name = space
-    if space == "Non-Color" or source.file_format in FLOAT_FORMATS:
-        return source  # data, or float pixels Cycles keeps as they are
-    if source.is_float:
-        fail(f"{what}: a 16-bit {source.file_format} file, which Cycles rounds to half floats")
-    width, height = source.size
-    rgba = np.empty(width * height * 4, dtype=np.float32)
-    source.pixels.foreach_get(rgba)
-    rgba = rgba.reshape(-1, 4)
-    rgb = np.ascontiguousarray(rgba[:, :3])
-    ocio_config().getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
+    """The texture as a 32-bit float image in the working space. Cycles keeps a texture it
+    has to convert at the file's precision, or as half floats for 8-bit files, which moves
+    albedos by up to 1e-3, so the script converts it in float with Blender's color
+    configuration. Alpha becomes 1, as an `image` node of type color3 drops it."""
+    if space == "Non-Color":
+        return bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
+    buf = oiio.ImageBuf(str(path))
+    spec = buf.spec()
+    pixels = buf.get_pixels(oiio.FLOAT)
+    if buf.has_error or pixels is None:
+        fail(f"{what}: {buf.geterror()}")
+    pixels = np.asarray(pixels, dtype=np.float32).reshape(spec.height, spec.width, -1)
+    if pixels.shape[2] < 3:
+        pixels = np.repeat(pixels[..., :1], 3, axis=2)  # gray, with or without alpha
+    # Blender's rows run bottom up.
+    rgb = np.ascontiguousarray(pixels[::-1, :, :3].reshape(-1, 3))
+    if space != WORKING_SPACE:
+        ocio_config().getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
+    rgba = np.ones((rgb.shape[0], 4), dtype=np.float32)
     rgba[:, :3] = rgb
-    rgba[:, 3] = 1.0
     image = bpy.data.images.new(
-        f"{source.name} {WORKING_SPACE}", width, height, alpha=True, float_buffer=True
+        f"{path.name} {WORKING_SPACE}", spec.width, spec.height, alpha=True, float_buffer=True
     )
     image.colorspace_settings.name = WORKING_SPACE
     image.pixels.foreach_set(rgba.ravel())
-    bpy.data.images.remove(source)
     return image
 
 
@@ -471,15 +473,15 @@ def set_dome(world, prim):
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
     if space not in TEXTURE_SPACES:
         fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
-    image = textures[0].image
-    if image is None:
-        fail(f"{file_attr.GetPath()}: not loaded")
-    assign(image.colorspace_settings, "name", TEXTURE_SPACES[space])
-    if image.file_format not in FLOAT_FORMATS:
-        fail(f"{file_attr.GetPath()}: a {image.file_format} file; the script takes float domes")
+    path = Path(file_attr.Get().resolvedPath)
+    if not path.is_file():
+        fail(f"{file_attr.GetPath()}: {file_attr.Get().path} doesn't resolve")
+    image = float_texture(path, TEXTURE_SPACES[space], file_attr.GetPath())
+    textures[0].image = image
     built["texture"] = {
-        "file": Path(file_attr.Get().resolvedPath).name,
+        "file": path.name,
         "color_space": TEXTURE_SPACES[space],
+        "stored_as": image.colorspace_settings.name,
         "interpolation": textures[0].interpolation,
         "rotation": list(
             next(n for n in nodes if n.type == "MAPPING").inputs["Rotation"].default_value
@@ -637,6 +639,7 @@ def render_key(path, header, built):
         "seeds": seeds(header["karma"]["replicas"]),
         "rendering_space": RENDERING_SPACE,
         "blender": blender_version(),
+        "ocio": ocio_config().getCacheID(),
     }
     key.update(json.dumps(inputs, sort_keys=True).encode())
     key.update(dependencies_digest(path).encode())
