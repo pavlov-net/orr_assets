@@ -218,6 +218,7 @@ def producer(usd_input):
     attrs = usd_input.GetValueProducingAttributes()
     if len(attrs) != 1 or not UsdShade.Output.IsOutput(attrs[0]):
         fail(f"{usd_input.GetAttr().GetPath()}: not connected to one shader output")
+    unvarying(attrs[0].GetPrim())  # the stage walk skips inactive prims
     return UsdShade.Shader(attrs[0].GetPrim())
 
 
