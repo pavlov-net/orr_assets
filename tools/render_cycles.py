@@ -92,7 +92,7 @@ def socket_name(name):
 
 
 def surface_shader(material):
-    shader, _, _ = material.ComputeSurfaceSource(["mtlx"])
+    shader, _, _ = material.ComputeSurfaceSource("mtlx")
     return shader if shader else None
 
 
@@ -274,7 +274,7 @@ def render(path, args, device):
         spp = args.spp or header["karma"]["spp"]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.data.colorspace.working_space = WORKING_SPACE
+    bpy.ops.wm.set_working_color_space(convert_colors=False, working_space=WORKING_SPACE)
     if bpy.data.colorspace.working_space != WORKING_SPACE:
         fail(f"working space is {bpy.data.colorspace.working_space}, not {WORKING_SPACE}")
     OrrImport.imported = None
@@ -306,7 +306,8 @@ def render(path, args, device):
         print(f"{header['id']}: replica {k} (seed {k})", flush=True)
 
     spec = oiio.ImageInput.open(str(out / replicas[0]))
-    chromaticities = spec.spec().getattribute("chromaticities") if spec else None
+    # Blender tags the EXR's color space by its OCIO interop id, with no chromaticities.
+    interop = spec.spec().getattribute("colorInteropID") if spec else None
     if spec:
         spec.close()
     images = [read_rgb(out / f) for f in replicas]
@@ -320,7 +321,7 @@ def render(path, args, device):
         "spp": spp,
         "seeds": list(range(args.replicas)),
         "replicas": replicas,
-        "chromaticities": list(chromaticities) if chromaticities else None,
+        "color_interop_id": interop,
         "regions": regions,
         "checks": checks,
     }
@@ -328,10 +329,12 @@ def render(path, args, device):
     for r in checks["regions"]:
         mean = np.asarray(r["mean"])
         expect = np.asarray(r["expect_rec2020"])
+        # Shares of the expect, or absolute where it is 0.
+        scale = np.where(expect == 0.0, 1.0, expect)
         print(
             f"{header['id']} {r['name']}: mean {np.round(mean, 5).tolist()}, expect "
-            f"{np.round(expect, 5).tolist()}, error {np.round(mean / expect - 1, 5).tolist()}, "
-            f"noise {np.round(np.asarray(r['noise']) / expect, 5).tolist()}, "
+            f"{np.round(expect, 5).tolist()}, error {np.round((mean - expect) / scale, 5).tolist()}, "
+            f"noise {np.round(np.asarray(r['noise']) / scale, 5).tolist()}, "
             f"{'passed' if r['passed'] else 'FAILED'}"
         )
     print(
