@@ -13,7 +13,7 @@
     }
     defaultPrim = "World"
     doc = """S02: OpenPBR's thin film on a 4x4 sphere grid, rows of thin_film_thickness 0.2, 0.4, 0.6 and 0.8 micrometers, under the rect light of materials/specular. Columns: a film of IOR 1.4 and one of IOR 2.0 over a glossy black dielectric; a film of IOR 1.5 over silver; and a film of IOR 1.3, below the base's 1.5, over a red diffuse base.
-Silver is the OpenPBR repository's examples/open_pbr_silver.mtlx with a specular_roughness of 0.1. Films stop at 0.8 micrometers, short of the thicknesses where orr's 16-point spectral quadrature is known to drift."""
+Silver is the OpenPBR repository's examples/open_pbr_silver.mtlx with a specular_roughness of 0.1.."""
     metersPerUnit = 1
     upAxis = "Y"
 )
