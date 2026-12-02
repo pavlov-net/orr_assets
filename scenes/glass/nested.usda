@@ -5,7 +5,7 @@
             string id = "S09"
             string[] tags = ["glass"]
             int[] extent = [256, 256]
-            dictionary karma = {
+            dictionary render = {
                 int spp = 16384
                 int replicas = 2
             }
@@ -13,7 +13,7 @@
     }
     defaultPrim = "World"
     doc = """S09: dielectrics inside dielectrics: three 0.5 m cubes, each holding a sphere of radius 15 cm at its center, floating 5 cm over a gray Lambert floor under a sun from behind and to the right and a dim sky. Left to right: an air bubble in glass, which only the IOR ratio across its surface makes visible; a glass marble in water; and a glass marble in syrup, whose interior absorbs by Beer's law outside the marble and not inside it.
-The spheres lie wholly inside their cubes, so no surfaces overlap and no interior priority is needed, only each interface's IOR relative to the medium around it. Glass is the OpenPBR repository's examples/open_pbr_glass.mtlx without its dispersion; air is a transmissive dielectric of IOR 1; water and syrup are this scene's own.
+The spheres lie wholly inside their cubes, so no surfaces overlap and each interface refracts by the ratio of the IORs on its two sides. At equal priorities Karma takes each IOR against air instead, so each prim states karma:object:dielectricpriority as a primvar, which ranks 0 highest: 1 on the spheres, 2 on the cubes. orr reads the nesting from the meshes and ignores the primvar. Glass is the OpenPBR repository's examples/open_pbr_glass.mtlx without its dispersion; air is a transmissive dielectric of IOR 1; water and syrup are this scene's own.
 The cubes float so that no face lies near the floor's plane."""
     metersPerUnit = 1
     upAxis = "Y"
@@ -141,6 +141,9 @@ def Xform "World" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
+        int primvars:karma:object:dielectricpriority = 2 (
+            interpolation = "constant"
+        )
         float3[] extent = [(-0.95, 0.05, -0.25), (-0.45, 0.55, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
@@ -153,6 +156,9 @@ def Xform "World" (
         prepend references = </UnitSphere>
     )
     {
+        int primvars:karma:object:dielectricpriority = 1 (
+            interpolation = "constant"
+        )
         rel material:binding = </World/Looks/Air>
         double3 xformOp:translate = (-0.7, 0.3, 0)
         float3 xformOp:scale = (0.15, 0.15, 0.15)
@@ -162,6 +168,9 @@ def Xform "World" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
+        int primvars:karma:object:dielectricpriority = 2 (
+            interpolation = "constant"
+        )
         float3[] extent = [(-0.25, 0.05, -0.25), (0.25, 0.55, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
@@ -174,6 +183,9 @@ def Xform "World" (
         prepend references = </UnitSphere>
     )
     {
+        int primvars:karma:object:dielectricpriority = 1 (
+            interpolation = "constant"
+        )
         rel material:binding = </World/Looks/Glass>
         double3 xformOp:translate = (0, 0.3, 0)
         float3 xformOp:scale = (0.15, 0.15, 0.15)
@@ -183,6 +195,9 @@ def Xform "World" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
+        int primvars:karma:object:dielectricpriority = 2 (
+            interpolation = "constant"
+        )
         float3[] extent = [(0.45, 0.05, -0.25), (0.95, 0.55, 0.25)]
         int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
         int[] faceVertexIndices = [4, 5, 6, 4, 6, 7, 1, 0, 3, 1, 3, 2, 5, 1, 2, 5, 2, 6, 0, 4, 7, 0, 7, 3, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4]
@@ -195,6 +210,9 @@ def Xform "World" (
         prepend references = </UnitSphere>
     )
     {
+        int primvars:karma:object:dielectricpriority = 1 (
+            interpolation = "constant"
+        )
         rel material:binding = </World/Looks/Glass>
         double3 xformOp:translate = (0.7, 0.3, 0)
         float3 xformOp:scale = (0.15, 0.15, 0.15)
