@@ -1,12 +1,14 @@
-"""Publishes the scenes and their Blender Cycles references as a GitHub release that orr's
-render tests pin. Run it with Blender, as tools/render_blender.py, from a clean checkout of a
-commit that is on GitHub, once every scene's reference is rendered and current:
+"""Publishes the scenes and their references as a GitHub release that orr's render tests
+pin. Run it with hython, as tools/render.py, from a clean checkout of a commit that is on
+GitHub, once tools/render.py has rendered every scene's reference with its renderer:
 
-    blender -b --factory-startup --python-exit-code 1 --python tools/release.py --
-    blender ... --python tools/release.py -- --tag render-2026.12.01.2
-    blender ... --python tools/release.py -- --dry-run   # lay it out under build/release/ only
+    hython tools/release.py              # tag render-YYYY.MM.DD, today's date
+    hython tools/release.py --tag render-2026.12.01.2
+    hython tools/release.py --dry-run    # lay the release out under build/release/ only
 
-It picks the scenes tools/write_playlists.py does and lays the release out as the playlists'
+It checks each reference current with its renderer's script, as `tools/render.py --stale`
+does, which needs Blender and, for a scene tools/render.py gives Karma, hython. It picks the
+scenes and references tools/write_playlists.py does and lays the release out as the playlists'
 own tree in `build/release/<tag>/`: `quick.toml` and `complete.toml` at its root, and each
 scene's files under its name, so `lights/rect` has `lights/rect/rect.usda`, `0.exr`, `1.exr`
 and `sidecar.json`. A file the stage reads (a texture, a sublayer) keeps its path relative to
@@ -29,6 +31,7 @@ in to an account that can write releases here.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -42,8 +45,7 @@ from pxr import Sdf, UsdUtils
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lint_scenes import SceneError
-from render_blender import blender_version, ready, stale
+import render
 from render_karma import EXR_ATTRIBUTES, REPO, git
 from write_playlists import playlists, string
 
@@ -115,6 +117,23 @@ def extra_exr_attributes(path):
     return found
 
 
+def renderers(entries):
+    """What rendered the references of `entries`, from their sidecars, such as `Blender 5.4.0
+    (a1b2c3d4e5f6) Cycles`."""
+    found = set()
+    for e in entries:
+        if e.sidecar is None:
+            continue
+        sidecar = json.loads(e.sidecar.read_text(encoding="utf-8"))
+        if "blender_version" in sidecar:
+            found.add(f"Blender {sidecar['blender_version']} ({sidecar['blender_build']}) Cycles")
+        elif "karma_version" in sidecar:
+            found.add(f"Karma {sidecar['karma_version']}")
+        else:
+            fail(f"{e.sidecar} doesn't say what rendered it")
+    return sorted(found)
+
+
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -137,12 +156,10 @@ def found(api_path):
 
 
 def main():
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    parser = argparse.ArgumentParser(prog="release.py", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--tag", default=time.strftime("render-%Y.%m.%d"))
     parser.add_argument("--dry-run", action="store_true", help="lay the release out, publish none")
-    args = parser.parse_args(argv)
-    ready()
+    args = parser.parse_args()
 
     if not args.dry_run and git("status", "--porcelain", "--", "scenes", "tools"):
         fail("scenes/ or tools/ has changes that aren't committed, which the release wouldn't name")
@@ -159,12 +176,10 @@ def main():
     lists = playlists()
 
     # Every scene must pass the linter, and every rendered scene's reference must be current.
-    try:
-        old = [e.stage for e in lists["complete"] if stale(e.stage)]
-    except SceneError as e:
-        fail(str(e))
+    old = render.stale([e.stage for e in lists["complete"]])
     if old:
-        fail("these references are missing or stale; render them first: " + " ".join(map(str, old)))
+        names = " ".join(render.name(s) for group in old.values() for s in group)
+        fail(f"these references are missing or stale; render them with render.py first: {names}")
 
     scenes, sources = layout(lists["complete"])
     for path, source in sources.items():
@@ -195,10 +210,9 @@ def main():
         print(f"laid out in {out}; ORR_PLAYLISTS={out} runs orr's tests against it")
         return
 
-    version = blender_version()
     notes = (
-        f"Scenes and references from {GITHUB}@{commit}, rendered by Blender "
-        f"{version['version']} ({version['build']}) Cycles. "
+        f"Scenes and references from {GITHUB}@{commit}, rendered by "
+        f"{', '.join(renderers(lists['complete']))}. "
         f"quick.toml lists {len(lists['quick'])} scenes and complete.toml "
         f"{len(lists['complete'])}; every other asset is named by its sha256."
     )

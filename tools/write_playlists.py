@@ -1,13 +1,13 @@
 """Writes the playlists orr's render tests run for this checkout: `build/playlists/quick.toml`,
-the scenes tagged `quick`, and `build/playlists/complete.toml`, every scene. Run it with any
-Python that has pxr (Blender's or hython), after rendering:
+the scenes tagged `quick`, and `build/playlists/complete.toml`, every scene. Run it with hython
+or Blender's Python, after rendering:
 
-    blender -b --factory-startup --python-exit-code 1 --python tools/write_playlists.py --
-    hython tools/write_playlists.py --renderer karma
+    hython tools/write_playlists.py [--renderer karma]
+    blender -b --factory-startup --python-exit-code 1 --python tools/write_playlists.py -- ...
 
-and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. They list
-tools/render_blender.py's references, under `build/blender/`, which releases carry;
-`--renderer karma` lists tools/render_karma.py's, under `build/karma/`, to compare with.
+and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. They list each
+scene's references from the renderer tools/render.py gives it, under `build/<renderer>/`, as
+releases carry them; `--renderer` lists one renderer's for every scene, to compare with.
 
 A playlist lists each scene under its path below `scenes/` without `.usda`, with its stage and,
 once they are rendered, its replicas and sidecar. Every path is relative to the playlist, so
@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pxr import Sdf, Tf
+from render import check_renderers
+from render import renderer as renderer_of
 from render_karma import REPO, reference_dir
 
 OUT = REPO / "build" / "playlists"
@@ -72,10 +74,10 @@ def strings(value):
         return []
 
 
-def entry(scene, renderer="blender"):
+def entry(scene, renderer=None):
     """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
     layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
-    report it."""
+    report it. Its references are `renderer`'s, or where that's None, its own renderer's."""
     name = scene.relative_to(REPO / "scenes").with_suffix("").as_posix()
     try:
         layer = Sdf.Layer.FindOrOpen(str(scene))
@@ -87,7 +89,7 @@ def entry(scene, renderer="blender"):
     if not isinstance(header, dict):
         header = {"tags": ["quick"]}
     result = Entry(name, scene)
-    sidecar = reference_dir(scene, renderer) / "sidecar.json"
+    sidecar = reference_dir(scene, renderer or renderer_of(scene)) / "sidecar.json"
     if "render" in header and sidecar.is_file():
         try:
             replicas = json.loads(sidecar.read_text(encoding="utf-8"))["replicas"]
@@ -98,8 +100,10 @@ def entry(scene, renderer="blender"):
     return strings(header.get("tags")), result
 
 
-def playlists(renderer="blender"):
-    """Each playlist's name and its entries, with `renderer`'s references."""
+def playlists(renderer=None):
+    """Each playlist's name and its entries, with `renderer`'s references, or where that's None,
+    each scene's own renderer's."""
+    check_renderers()
     scenes = sorted((REPO / "scenes").rglob("*.usda"))
     entries = [e for e in (entry(s, renderer) for s in scenes) if e is not None]
     lists = {
@@ -114,7 +118,7 @@ def playlists(renderer="blender"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--renderer", choices=("blender", "karma"), default="blender")
+    parser.add_argument("--renderer", choices=("blender", "karma"))
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else None)
     OUT.mkdir(parents=True, exist_ok=True)
 

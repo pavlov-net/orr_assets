@@ -7,19 +7,20 @@ or later, which brings husk, pxr, OpenImageIO and numpy:
 A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
 `id`, `tags`, `extent` [width, height], either `render` (`spp`, and `replicas`, at least 2:
 the settings every renderer's references take) or `furnace` (a radiance every pixel reads,
-which needs no rendered reference, so the script skips it), and optional `regions`: one dictionary per region, named as an identifier, with `rect`
-[x0, y0, x1, y1] in pixels (top-left origin, half-open) and `expect`, a closed-form value of 1
-or 3 numbers. Optional `gates` belong to orr and the script ignores them. The scene has one
-camera. The script renders nothing until every scene passes tools/lint_scenes.py's checks.
+which needs no rendered reference, so the script skips it), and optional `regions`: one
+dictionary per region, named as an identifier, with `rect` [x0, y0, x1, y1] in pixels
+(top-left origin, half-open) and `expect`, a closed-form value of 1 or 3 numbers. Optional
+`gates` belong to orr and the script ignores them. The scene has one camera. The script renders
+nothing until every scene passes tools/lint_scenes.py's checks.
 
-A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's module
-`tests/src/render/shot.rs` describes. Its reference is one per frame its `references` lists: the
-stage at that time code, from the camera the shot's events have cut to by then, with each light
-an event has scaled by then at that scale of its intensity. Each state passes the checks below,
-but a moving frame (one within a motion, which orr judges against its own reference) renders
-`render`'s optional `moving_spp` and needn't converge: orr takes a reference's noise out of the
-error it measures, so a noisier one costs it precision, not accuracy, and a motion's frames are
-many.
+A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's
+module `tests/src/render/shot.rs` describes. Its reference is one per frame its `references`
+lists: the stage at that time code, from the camera the shot's events have cut to by then, with
+each light an event has scaled by then at that scale of its intensity. Each state passes the
+checks below, but a moving frame (one within a motion, which orr judges against its own
+reference) renders `render`'s optional `moving_spp` and needn't converge: orr takes a
+reference's noise out of the error it measures, so a noisier one costs it precision, not
+accuracy, and a motion's frames are many.
 Its replicas go into one multi-part `frames.exr`, a part per state and replica named
 `f<frame>.<k>`, state after state in frame order, so a release carries one file for the shot's
 frames. The rest of a state's files are named for its frame, `f<frame>.aovs.exr` and
