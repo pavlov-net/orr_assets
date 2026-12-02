@@ -2,8 +2,8 @@
 pin. Run it with hython, as tools/render.py, from a clean checkout of a commit that is on
 GitHub, once tools/render.py has rendered every scene's reference with its renderer:
 
-    hython tools/release.py              # tag render-YYYY.MM.DD, or .2, .3... if taken today
-    hython tools/release.py --tag render-2026.12.01.2
+    hython tools/release.py              # tag render-YYYY.MM.DD, or .1, .2... if taken today
+    hython tools/release.py --tag render-2026.12.01.1
     hython tools/release.py --dry-run    # lay the release out under build/release/ only
 
 It checks each reference current with its renderer's script, as `tools/render.py --stale`
@@ -162,9 +162,9 @@ def taken(tag):
 
 
 def free_tag(day, check):
-    """`day`'s first tag no release has taken, `day` then `day.2`, `day.3`...; `day` itself
+    """`day`'s first tag no release has taken, `day` then `day.1`, `day.2`...; `day` itself
     where `check` is off."""
-    tag, n = day, 1
+    tag, n = day, 0
     while check and taken(tag):
         n += 1
         tag = f"{day}.{n}"
