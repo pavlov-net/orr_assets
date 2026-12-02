@@ -1,0 +1,183 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S19"
+            string[] tags = ["quick", "geometry"]
+            int[] extent = [256, 256]
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S19: two upright 1 m leaves whose opacity is the same rings texture, standing over a gray floor under a sun and a dim sky, which cast their rings' shadows on the floor. The left leaf is a UsdPreviewSurface whose opacityThreshold of 0.5 alpha-tests its opacity, which orr cooks as an alpha-tested material with opacity micromaps: its rings are cut clean. The right one is OpenPBR, whose geometry_opacity weighs the same texture's presence linearly, so its rings fade.
+rings.png is 256 x 256 raw 8-bit values: 0.5 + 0.5 cos(2 pi d / 64) at a texel's distance d from the center, so a ring is 64 texels (25 cm) across, and 1 past 128 texels. Both leaves are double-sided and the OpenPBR one is thin-walled, as OpenPBR's presence weight makes physical sense only for a thin wall."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.4
+        float horizontalAperture = 0.36
+        float verticalAperture = 0.36
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9885299, -0.1510254, 0), (0, 0.1510254, 0.9885299, 0), (0, 1.3, 3.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.5, 0.5, 0.5)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Cutout"
+        {
+            token outputs:surface.connect = </World/Looks/Cutout/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2, 0.6, 0.15)
+                float inputs:opacity.connect = </World/Looks/Cutout/Rings.outputs:r>
+                float inputs:opacityThreshold = 0.5
+                float inputs:roughness = 0.3
+                token outputs:surface
+            }
+
+            def Shader "Rings"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @rings.png@
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </World/Looks/Cutout/St.outputs:result>
+                token inputs:wrapS = "clamp"
+                token inputs:wrapT = "clamp"
+                float outputs:r
+            }
+
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+
+        def Material "Presence"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Presence/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.2, 0.6, 0.15)
+                float inputs:geometry_opacity.connect = </World/Looks/Presence/Graph.outputs:opacity>
+                bool inputs:geometry_thin_walled = 1
+                token outputs:out
+            }
+
+            def NodeGraph "Graph"
+            {
+                float outputs:opacity.connect = </World/Looks/Presence/Graph/Image.outputs:out>
+
+                def Shader "Image"
+                {
+                    uniform token info:id = "ND_image_float"
+                    asset inputs:file = @rings.png@ (
+                        colorSpace = "raw"
+                    )
+                    string inputs:filtertype = "linear"
+                    string inputs:uaddressmode = "clamp"
+                    string inputs:vaddressmode = "clamp"
+                    float2 inputs:texcoord.connect = </World/Looks/Presence/Graph/St.outputs:out>
+                    float outputs:out
+                }
+
+                def Shader "St"
+                {
+                    uniform token info:id = "ND_geompropvalue_vector2"
+                    string inputs:geomprop = "st"
+                    float2 outputs:out
+                }
+            }
+        }
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-40, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.25
+        token inputs:texture:format = "latlong"
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-20, 0, -20), (20, 0, 20)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [(-20, 0, 20), (20, 0, 20), (20, 0, -20), (-20, 0, -20)]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Cutout" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-1.1, 0.25, 0), (-0.1, 1.25, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Cutout>
+        point3f[] points = [(-1.1, 0.25, 0), (-0.1, 0.25, 0), (-0.1, 1.25, 0), (-1.1, 1.25, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Presence" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(0.1, 0.25, 0), (1.1, 1.25, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Presence>
+        point3f[] points = [(0.1, 0.25, 0), (1.1, 0.25, 0), (1.1, 1.25, 0), (0.1, 1.25, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+    }
+}

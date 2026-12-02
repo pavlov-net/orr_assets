@@ -36,7 +36,11 @@ hook:
   `geompropvalue` UV set or the default one. An input the shader doesn't give a value takes
   the nodedef's default, unconverted, as orr's working-space default is (only
   `subsurface_radius_scale`'s isn't gray). `transmission_depth` and `subsurface_radius` are in
-  OpenPBR's centimeters, as a USD input states no unit;
+  OpenPBR's centimeters, as a USD input states no unit. An `image_float` (`ND_image_float`)
+  reads its file's first channel into a scalar input. A `UsdPreviewSurface` becomes the
+  OpenPBR BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`,
+  `roughness`, `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above
+  0, from a value or a `UsdUVTexture` channel;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -103,6 +107,10 @@ RENDERING_SPACE = "lin_rec2020_scene"
 DEPTH = 64
 OPEN_PBR = "ND_open_pbr_surface_surfaceshader"
 IMAGE = "ND_image_color3"
+IMAGE_FLOAT = "ND_image_float"
+PREVIEW = "UsdPreviewSurface"
+UV_TEXTURE = "UsdUVTexture"
+PRIMVAR_UV = "UsdPrimvarReader_float2"
 UV = "ND_geompropvalue_vector2"
 DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
 # MaterialX's texture color spaces, as Blender's OCIO config names them.
@@ -121,6 +129,29 @@ FILTERS = {"closest": "Closest", "linear": "Linear", "cubic": "Cubic"}
 ADDRESS_MODES = {"clamp": "EXTEND", "periodic": "REPEAT", "mirror": "MIRROR", "constant": "CLIP"}
 # The image node's inputs the script maps; any other authored one fails.
 IMAGE_INPUTS = {"file", "filtertype", "uaddressmode", "vaddressmode", "texcoord"}
+# UsdUVTexture's wrap modes, as Blender names them.
+WRAP_MODES = {"clamp": "EXTEND", "repeat": "REPEAT", "mirror": "MIRROR", "black": "CLIP"}
+# Only raw: orr reads a channel of an sRGB file with its curve and without its primaries, where
+# converting the file to the working space would mix them.
+SOURCE_SPACES = {"raw": "Non-Color"}
+# UsdUVTexture's inputs and outputs the script maps; any other authored input fails.
+UV_TEXTURE_INPUTS = {"file", "sourceColorSpace", "st", "wrapS", "wrapT"}
+UV_TEXTURE_OUTPUTS = {"r": "Red", "g": "Green", "b": "Blue"}
+# UsdPreviewSurface's inputs the script maps, and the `open_pbr_surface` input each sets, as
+# orr's cook maps them (orr_cook's shading.rs); any other authored input fails.
+PREVIEW_INPUTS = {
+    "diffuseColor": "base_color",
+    "roughness": "specular_roughness",
+    "metallic": "base_metalness",
+    "ior": "specular_ior",
+}
+# UsdPreviewSurface's defaults for those inputs (its spec, usdPreviewSurface.html).
+PREVIEW_DEFAULTS = {
+    "diffuseColor": (0.18, 0.18, 0.18),
+    "roughness": 0.5,
+    "metallic": 0.0,
+    "ior": 1.5,
+}
 # `open_pbr_surface` lengths, which OpenPBR states in centimeters when the input gives no unit,
 # as USD inputs don't; Blender takes them in meters.
 LENGTHS = {"transmission_depth", "subsurface_radius"}
@@ -252,15 +283,29 @@ def ocio_config():
 ocio_config.config = None
 
 
+def read_image(path, what):
+    """`path` read by OIIO with its channels as stored, or a failure naming `what`."""
+    config = oiio.ImageSpec()
+    config.attribute("oiio:UnassociatedAlpha", 1)  # OIIO would premultiply by straight alpha
+    buf = oiio.ImageBuf(str(path), 0, 0, config)
+    spec = buf.spec()  # opens the file
+    if buf.has_error:
+        fail(f"{what}: {buf.geterror()}")
+    return buf, spec
+
+
 def float_texture(path, space, what):
     """The texture as a 32-bit float image in the working space. Cycles keeps a texture it
     has to convert at the file's precision, or as half floats for 8-bit files, which moves
     albedos by up to 1e-3, so the script converts it in float with Blender's color
-    configuration. Alpha becomes 1, as an `image` node of type color3 drops it."""
+    configuration, and alpha becomes 1, as an `image` node of type color3 drops it. A raw
+    texture is loaded as stored, channels and alpha both."""
+    buf, spec = read_image(path, what)
     if space == "Non-Color":
-        return bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
-    buf = oiio.ImageBuf(str(path))
-    spec = buf.spec()
+        image = bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
+        image.colorspace_settings.name = space  # Blender takes an 8-bit file as sRGB
+        image.alpha_mode = "CHANNEL_PACKED"  # Cycles would premultiply the channels by alpha
+        return image
     pixels = buf.get_pixels(oiio.FLOAT)
     if buf.has_error or pixels is None:
         fail(f"{what}: {buf.geterror()}")
@@ -281,8 +326,18 @@ def float_texture(path, space, what):
     return image
 
 
-def image_node(tree, shader, images, scene_dir):
-    """An Image Texture node for an `image` shader, and what it maps, for the render key."""
+def stored_as(image):
+    """How Cycles holds `image`, for the render key: its color space, and whether its
+    channels are kept apart from alpha."""
+    if image.alpha_mode == "CHANNEL_PACKED":
+        return f"{image.colorspace_settings.name}, channel packed"
+    return image.colorspace_settings.name
+
+
+def image_node(tree, shader, images, scene_dir, data=False):
+    """An Image Texture node for an `image` shader, and what it maps, for the render key. A
+    `data` image is read unconverted whatever color space it has, as MaterialX manages color
+    only for color types."""
     inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
@@ -292,11 +347,17 @@ def image_node(tree, shader, images, scene_dir):
     file_attr = inputs["file"].GetAttr()
     asset = file_attr.Get()
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
+    if data:
+        space = "raw"
     if space not in TEXTURE_SPACES:
         fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
     path = Path(asset.resolvedPath)
     if not path.is_file():
         fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
+    # MaterialX reads a file's channels as they are and zero past them, so a color3 image of a
+    # gray file is red, where Blender repeats the gray.
+    if not data and read_image(path, file_attr.GetPath())[1].nchannels < 3:
+        fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
 
     def token(name, default, table):
         value = inputs[name].Get() if name in inputs else default
@@ -337,16 +398,15 @@ def image_node(tree, shader, images, scene_dir):
     return node, {
         "file": name,
         "color_space": TEXTURE_SPACES[space],
-        "stored_as": images[key].colorspace_settings.name,
+        "stored_as": stored_as(images[key]),
         "interpolation": filtering,
         "extension": u,
         "uv": uv,
     }
 
 
-def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
-    """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
-    `defaults` for those it doesn't author, and returns what it set."""
+def open_pbr_node(bl_material):
+    """Empties `bl_material`'s node tree and gives it an OpenPBR BSDF as its surface."""
     if bl_material.node_tree is None:
         bl_material.use_nodes = True
     tree = bl_material.node_tree
@@ -355,6 +415,20 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
     out = tree.nodes.new("ShaderNodeOutputMaterial")
     out.target = "ALL"
     tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    return tree, bsdf
+
+
+def channel(tree, color, name):
+    """A Separate Color node's `name` channel of the `color` output."""
+    split = tree.nodes.new("ShaderNodeSeparateColor")
+    tree.links.new(color, split.inputs["Color"])
+    return split.outputs[name]
+
+
+def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
+    """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
+    `defaults` for those it doesn't author, and returns what it set."""
+    tree, bsdf = open_pbr_node(bl_material)
     authored = {i.GetBaseName(): i for i in shader.GetInputs()}
     mapped = {}
     for name in sorted(set(defaults) | set(authored)):
@@ -367,10 +441,18 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             usd_input = None  # declared without a value: the default, as orr reads it
         if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
-            if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
-                fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {IMAGE}")
-            node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
-            tree.links.new(node.outputs["Color"], socket)
+            # A float image reads the file's first channel, as MaterialX's image does.
+            image = {"RGBA": IMAGE, "VALUE": IMAGE_FLOAT}.get(socket.type)
+            if image is None:
+                fail(f"{what}: connected, where the {socket.type} socket takes no texture")
+            if source.GetIdAttr().Get() != image:
+                fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {image}")
+            if image == IMAGE_FLOAT and name in LENGTHS:
+                fail(f"{what}: a textured length, which the script doesn't scale")
+            data = image == IMAGE_FLOAT
+            node, mapped[socket.name] = image_node(tree, source, images, scene_dir, data)
+            color = node.outputs["Color"]
+            tree.links.new(color if image == IMAGE else channel(tree, color, "Red"), socket)
             continue
         if usd_input is None and socket.type == "VECTOR":
             continue  # geometry_normal and the like: the node's default reads the geometry's
@@ -398,6 +480,140 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
         else:
             fail(f"{what}: a {socket.type} socket, which the script doesn't set")
+    return mapped
+
+
+def uv_texture_node(tree, shader, images, scene_dir):
+    """An Image Texture node for a `UsdUVTexture`, and what it maps, for the render key."""
+    inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
+    extra = set(inputs) - UV_TEXTURE_INPUTS
+    if extra:
+        fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+    if "file" not in inputs:
+        fail(f"{shader.GetPath()}: no file")
+    file_attr = inputs["file"].GetAttr()
+    path = Path(file_attr.Get().resolvedPath)
+    if not path.is_file():
+        fail(f"{file_attr.GetPath()}: {file_attr.Get().path} doesn't resolve")
+
+    def token(name, table):
+        value = inputs[name].Get() if name in inputs else None
+        if value not in table:
+            fail(f"{shader.GetPath()}: {name} {value!r}, which the script doesn't map")
+        return table[value]
+
+    space = token("sourceColorSpace", SOURCE_SPACES)
+    u, v = token("wrapS", WRAP_MODES), token("wrapT", WRAP_MODES)
+    if u != v:
+        fail(f"{shader.GetPath()}: wrap modes {u} and {v}; Blender's image has one")
+    if "st" not in inputs:
+        fail(f"{shader.GetPath()}: no st, whose default (0, 0) reads one texel")
+    source = producer(inputs["st"])
+    names = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
+    if source.GetIdAttr().Get() != PRIMVAR_UV or set(names) != {"varname"}:
+        fail(f"{source.GetPath()}: not a {PRIMVAR_UV} with only a varname")
+    uv = names["varname"].Get()
+    key = (str(path), space)
+    if key not in images:
+        images[key] = float_texture(path, space, file_attr.GetPath())
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = images[key]
+    node.interpolation = "Linear"
+    node.extension = u
+    uv_node = tree.nodes.new("ShaderNodeUVMap")
+    uv_node.uv_map = uv
+    tree.links.new(uv_node.outputs["UV"], node.inputs["Vector"])
+    try:
+        name = path.relative_to(scene_dir).as_posix()
+    except ValueError:
+        name = path.name
+    return node, {
+        "file": name,
+        "color_space": space,
+        "stored_as": stored_as(images[key]),
+        "interpolation": node.interpolation,
+        "extension": u,
+        "uv": uv,
+    }
+
+
+def preview_material(bl_material, shader, defaults, images, scene_dir):
+    """Makes `bl_material` an OpenPBR BSDF from a `UsdPreviewSurface`, as orr's cook maps one,
+    and returns what it set: its inputs in PREVIEW_INPUTS set their `open_pbr_surface` inputs,
+    and an `opacityThreshold` above 0 alpha-tests `opacity`, which is a value or a channel of a
+    `UsdUVTexture`, as a presence of 1 where it reaches the threshold and 0 below. The rest take
+    the nodedef's defaults, as orr's do."""
+    tree, bsdf = open_pbr_node(bl_material)
+    authored = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
+    workflow = authored.pop("useSpecularWorkflow", None)
+    if workflow is not None and workflow.Get():
+        fail(f"{workflow.GetAttr().GetPath()}: the specular workflow, which the script skips")
+    opacity = authored.pop("opacity", None)
+    threshold = authored.pop("opacityThreshold", None)
+    extra = set(authored) - set(PREVIEW_INPUTS)
+    if extra:
+        fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+    # orr's cook turns coat darkening off for a UsdPreviewSurface, whose coat doesn't darken.
+    values = dict(defaults, coat_darkening=0.0)
+    for name, target in PREVIEW_INPUTS.items():
+        if name not in authored:
+            # The spec's default; diffuseColor's is gray, the same in every working space.
+            values[target] = PREVIEW_DEFAULTS[name]
+        elif authored[name].HasConnectedSource():
+            fail(f"{authored[name].GetAttr().GetPath()}: connected, which the script doesn't map")
+        elif name == "diffuseColor":
+            values[target] = tuple(working_color(authored[name].GetAttr()))
+        else:
+            values[target] = authored[name].Get()
+    mapped = {}
+    for name in sorted(values):
+        socket = bsdf.inputs.get(socket_name(name))
+        if socket is None:
+            fail(f"{PREVIEW} {name}: the OpenPBR node has no socket {socket_name(name)!r}")
+        value = values[name]
+        if socket.type == "VECTOR":
+            continue
+        if socket.type == "RGBA":
+            mapped[socket.name] = list(assign(socket, "default_value", (*value, 1.0)))[:3]
+        elif socket.type == "BOOLEAN":
+            mapped[socket.name] = assign(socket, "default_value", bool(value))
+        else:
+            scale = CENTIMETER if name in LENGTHS else 1.0
+            mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
+    if threshold is not None and threshold.HasConnectedSource():
+        fail(f"{threshold.GetAttr().GetPath()}: connected, which the script doesn't map")
+    cutoff = threshold.Get() if threshold is not None else 0.0
+    if opacity is None:
+        return mapped
+    if not cutoff > 0.0:
+        fail(f"{opacity.GetAttr().GetPath()}: opacity without a threshold, which the script skips")
+    socket = bsdf.inputs["Geometry Opacity"]
+    if opacity.HasConnectedSource():
+        source = producer(opacity)
+        if source.GetIdAttr().Get() != UV_TEXTURE:
+            fail(f"{opacity.GetAttr().GetPath()}: connected to {source.GetIdAttr().Get()}")
+        out = opacity.GetValueProducingAttributes()[0].GetBaseName()
+        if out not in UV_TEXTURE_OUTPUTS:
+            fail(f"{opacity.GetAttr().GetPath()}: reads output {out}, which the script skips")
+        node, texture = uv_texture_node(tree, source, images, scene_dir)
+        value = channel(tree, node.outputs["Color"], UV_TEXTURE_OUTPUTS[out])
+        mapped["opacity"] = {"texture": texture, "channel": out}
+    else:
+        constant = tree.nodes.new("ShaderNodeValue")
+        constant.outputs[0].default_value = opacity.Get()
+        value = constant.outputs[0]
+        mapped["opacity"] = opacity.Get()
+    # Present where opacity reaches the threshold: 1 - (opacity < threshold).
+    below = tree.nodes.new("ShaderNodeMath")
+    below.operation = "LESS_THAN"
+    tree.links.new(value, below.inputs[0])
+    below.inputs[1].default_value = cutoff
+    present = tree.nodes.new("ShaderNodeMath")
+    present.operation = "SUBTRACT"
+    present.inputs[0].default_value = 1.0
+    tree.links.new(below.outputs[0], present.inputs[1])
+    tree.links.new(present.outputs[0], socket)
+    mapped["opacity_threshold"] = cutoff
     return mapped
 
 
@@ -497,7 +713,7 @@ def set_dome(world, prim):
     built["texture"] = {
         "file": path.name,
         "color_space": TEXTURE_SPACES[space],
-        "stored_as": image.colorspace_settings.name,
+        "stored_as": stored_as(image),
         "interpolation": textures[0].interpolation,
         "rotation": list(
             next(n for n in nodes if n.type == "MAPPING").inputs["Rotation"].default_value
@@ -548,14 +764,17 @@ class OrrImport(bpy.types.USDHook):
             ):
                 fail(f"{path}: a material or light in an instance, which the script can't set")
             if prim.IsA(UsdShade.Material):
+                # The mtlx context's surface, or else the universal one.
                 shader, _, _ = UsdShade.Material(prim).ComputeSurfaceSource("mtlx")
-                if not shader or shader.GetIdAttr().Get() != OPEN_PBR:
-                    fail(f"{path}: a surface that isn't {OPEN_PBR}")
+                makers = {OPEN_PBR: open_pbr_material, PREVIEW: preview_material}
+                make = makers.get(shader.GetIdAttr().Get()) if shader else None
+                if make is None:
+                    fail(f"{path}: a surface that isn't {OPEN_PBR} or {PREVIEW}")
                 # The importer makes only the materials something binds.
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
                 if materials:
                     defaults = defaults or open_pbr_defaults()
-                    built["materials"][path] = open_pbr_material(
+                    built["materials"][path] = make(
                         materials[0], shader, defaults, images, scene_dir
                     )
             elif prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DomeLight_1):

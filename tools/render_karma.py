@@ -68,7 +68,9 @@ The settings make Karma render what orr's reference mode does, with nothing that
 - the camera sees domes and distant light discs, as orr's sky pixels do, and not sphere or rect
   lights, which orr's camera rays pass through;
 - a SphereLight with `treatAsPoint` emits as the sphere it stands for, as orr reads it;
-- no headlight, which husk otherwise adds to a scene it finds no lights in.
+- no headlight, which husk otherwise adds to a scene it finds no lights in;
+- `open_pbr_surface`'s `transmission_depth` and `subsurface_radius` in meters, as Karma reads
+  them, where OpenPBR states them in centimeters.
 
 Karma renders in linear Rec.2020, orr's working space, so that it multiplies colors where orr
 does: the script gives husk Houdini's OCIO config with that as its scene_linear role. Karma
@@ -99,7 +101,7 @@ import OpenImageIO as oiio
 import PyOpenColorIO as ocio
 from lint_scenes import AUTHORED_SPACE, SceneError, lint, shot_state
 from lint_scenes import moving as is_moving
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdUtils
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdUtils
 
 REPO = Path(__file__).resolve().parent.parent
 RENDERER = "BRAY_HdKarma"
@@ -108,6 +110,11 @@ DEPTH = 64.0
 # left before a float overflows.
 NO_LIMIT = 1e30
 REC2020 = (0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290)
+OPEN_PBR = "ND_open_pbr_surface_surfaceshader"
+# `open_pbr_surface` lengths, which OpenPBR states in centimeters and Karma reads in meters,
+# with their defaults.
+LENGTHS = {"transmission_depth": 0.0, "subsurface_radius": 1.0}
+CENTIMETER = 0.01
 # The header attributes a reference's EXRs keep. husk also writes the host, the user, local paths
 # and the hardware, which no published file may hold, and the run's memory and times.
 EXR_ATTRIBUTES = {
@@ -294,8 +301,9 @@ def outputs(k, prefix=""):
 def render_key(path, header, states, karma_version, matrix):
     """What a reference's pixels depend on, hashed: see the module's doc."""
     key = scene_digest(path)
-    # Replica 0's layer of each state holds the settings, the render vars and the light
-    # overrides. Its path to the scene, hashed above, says only where the reference is written.
+    # Replica 0's layer of each state holds the settings, the render vars and the light and
+    # material overrides. Its path to the scene, hashed above, says only where the reference is
+    # written.
     for state in states:
         settings = settings_layer(
             reference_dir(path) / "0.usda",
@@ -305,6 +313,7 @@ def render_key(path, header, states, karma_version, matrix):
             state["spp"],
             outputs(0, state["prefix"]),
             state["lights"],
+            state["materials"],
         )
         settings.subLayerPaths.clear()
         key.update(settings.ExportToString().encode())
@@ -445,10 +454,34 @@ def add_product(product, vars_scope, product_name, render_vars):
     targets(product, "orderedVars", paths)
 
 
-def settings_layer(path, scene, camera, extent, spp, outputs, lights):
-    """The layer husk renders: the scene as a sublayer, its render settings and the lights'
-    overrides, for husk to read from `path`. `outputs` maps each product's file name to its
-    render vars."""
+def length_overrides(stage):
+    """The `open_pbr_surface` lengths in meters, as Karma reads them, over each shader: OpenPBR
+    states them in centimeters, a default too."""
+    overrides = {}
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        shader = UsdShade.Shader(prim)
+        if not shader or shader.GetIdAttr().Get() != OPEN_PBR:
+            continue
+        if prim.IsInstanceProxy():
+            fail(f"{prim.GetPath()}: a shader in an instance, which the script can't override")
+        for name, default in LENGTHS.items():
+            usd_input = shader.GetInput(name)
+            attr = usd_input.GetAttr() if usd_input else None
+            if usd_input and usd_input.HasConnectedSource():
+                fail(f"{attr.GetPath()}: a connected length, which the script doesn't scale")
+            if attr and attr.ValueMightBeTimeVarying():
+                fail(f"{attr.GetPath()}: a length that varies in time")
+            value = attr.Get() if attr and attr.HasAuthoredValue() else default
+            if value:
+                attrs = overrides.setdefault(prim.GetPath(), {})
+                attrs[f"inputs:{name}"] = (Sdf.ValueTypeNames.Float, float(value * CENTIMETER))
+    return overrides
+
+
+def settings_layer(path, scene, camera, extent, spp, outputs, lights, materials):
+    """The layer husk renders: the scene as a sublayer, its render settings and the lights' and
+    materials' overrides, for husk to read from `path`. `outputs` maps each product's file name
+    to its render vars."""
     layer = Sdf.Layer.CreateAnonymous(".usda")
     # The scene's rate, which otherwise USD's fallback of 24 would scale the scene's time codes
     # by, so that `--frame f` renders time code f.
@@ -471,8 +504,8 @@ def settings_layer(path, scene, camera, extent, spp, outputs, lights):
         add_product(product, vars_scope, file_name, render_vars)
         products.append(product.path)
     targets(settings, "products", products)
-    for light, attrs in lights.items():
-        spec = Sdf.CreatePrimInLayer(layer, light)
+    for prim, attrs in [*lights.items(), *materials.items()]:
+        spec = Sdf.CreatePrimInLayer(layer, prim)
         spec.specifier = Sdf.SpecifierOver
         for name, (ty, value) in attrs.items():
             Sdf.AttributeSpec(spec, name, ty).default = value
@@ -723,6 +756,9 @@ def prepare(scene, karma_version, matrix):
     if header["render"] is None:
         return header, None, None
     rendered = states(stage, header, cameras, light_overrides(stage))
+    materials = length_overrides(stage)
+    for state in rendered:
+        state["materials"] = materials
     return header, rendered, render_key(scene, header, rendered, karma_version, matrix)
 
 
@@ -781,6 +817,7 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
                 state["spp"],
                 outputs(k, prefix),
                 state["lights"],
+                state["materials"],
             ).Export(str(layer))
             command = [
                 str(husk),
@@ -811,6 +848,10 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
                 str(p): {name: value for name, (_, value) in attrs.items()}
                 for p, attrs in state["lights"].items()
             },
+            "material_overrides": {
+                str(p): {name: value for name, (_, value) in attrs.items()}
+                for p, attrs in state["materials"].items()
+            },
             "checks": check(images, header["regions"], matrix, converge=not state["moving"]),
         }
         if state["frame"] is not None:
@@ -840,7 +881,10 @@ def render(scene, prepared, husk, ocio_path, matrix, provenance):
     }
     if header["shot"] is None:
         (result,) = results
-        sidecar |= {k: result[k] for k in ("render_seconds", "aovs", "light_overrides", "checks")}
+        sidecar |= {
+            k: result[k]
+            for k in ("render_seconds", "aovs", "light_overrides", "material_overrides", "checks")
+        }
     else:
         parts = {
             out / f: f"f{r['frame']}.{k}" for r in results for k, f in enumerate(r.pop("replicas"))
