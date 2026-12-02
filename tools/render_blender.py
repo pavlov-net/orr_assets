@@ -19,6 +19,14 @@ the seeds, the rendering space, and Blender's version and build. `--stale` lists
 whose reference is missing a file, has another key, or was checked against other regions or
 criteria, and renders nothing. Every scene must pass tools/lint_scenes.py's checks first.
 
+A temporal shot renders as render_karma.py renders it: a state per frame its `references`
+lists, at that frame, from the camera the shot's events have cut to by then, with each light an
+event has scaled by then at that scale of its energy; a moving frame at `karma`'s `moving_spp`,
+without the convergence check. Its replicas are packed into one `frames.exr`, a part per state
+and replica named `f<frame>.<k>`, beside the sidecar, which lists the states. Blender's importer
+rereads a PointInstancer's time-sampled positions at the frame it renders; the script checks the
+instances it renders at each state against pxr's at that time code.
+
 Blender's USD importer reads the scene's meshes, transforms and camera. Where it reads a scene
 otherwise than orr, the script sets what it imported from the scene itself, in a USD import
 hook:
@@ -72,7 +80,7 @@ from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lint_scenes import AUTHORED_SPACE, SceneError, lint
+from lint_scenes import AUTHORED_SPACE, SceneError, lint, moving, shot_state
 from render_karma import (
     BT2087,
     CRITERIA,
@@ -80,6 +88,7 @@ from render_karma import (
     check,
     dependencies_digest,
     git,
+    pack_exr,
     read_rgb,
     reference_dir,
     replace,
@@ -520,7 +529,10 @@ class OrrImport(bpy.types.USDHook):
         # Every active prim, classes and overs too, which connections can reach.
         everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
-            unvarying(prim)
+            # A shot's PointInstancers move, which lint_scenes.py allows only in a shot and only
+            # within its motions, and which the importer rereads at the frame it renders.
+            if not prim.IsA(UsdGeom.PointInstancer):
+                unvarying(prim)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
             if prim.IsInstanceProxy() and (
@@ -566,7 +578,20 @@ def use_device(scene, device):
     scene.cycles.device = "GPU"
 
 
-def build(path, camera, extent, spp, device):
+def camera_record(obj):
+    """What the importer made of a camera, for the render key."""
+    data = obj.data
+    return {
+        "lens": data.lens,
+        "sensor": [data.sensor_width, data.sensor_height, data.sensor_fit],
+        "shift": [data.shift_x, data.shift_y],
+        "clip": [data.clip_start, data.clip_end],
+        "dof": data.dof.use_dof,
+        "matrix": [list(row) for row in obj.matrix_world],
+    }
+
+
+def build(path, cameras, extent, spp, device):
     """Blender's scene for the USD scene, and what the script set in it."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.wm.set_working_color_space(convert_colors=False, working_space=WORKING_SPACE)
@@ -587,19 +612,20 @@ def build(path, camera, extent, spp, device):
     if result != {"FINISHED"} or built is None:
         fail(f"{path}: import {result}")
     ids = built.pop("ids")
-    cameras = [i for i in ids.get(str(camera), []) if isinstance(i, bpy.types.Object)]
-    if not cameras:
-        fail(f"{camera}: not imported")
-    scene.camera = cameras[0]
-    data = scene.camera.data
-    built["camera"] = {
-        "lens": data.lens,
-        "sensor": [data.sensor_width, data.sensor_height, data.sensor_fit],
-        "shift": [data.shift_x, data.shift_y],
-        "clip": [data.clip_start, data.clip_end],
-        "dof": data.dof.use_dof,
-        "matrix": [list(row) for row in scene.camera.matrix_world],
-    }
+    objects = {}
+    for name, prim in cameras.items():
+        found = [i for i in ids.get(str(prim.GetPath()), []) if isinstance(i, bpy.types.Object)]
+        if not found:
+            fail(f"{prim.GetPath()}: not imported")
+        objects[name] = found[0]
+    scene.camera = objects[None]
+    built["camera"] = camera_record(objects[None])
+    # The cameras a shot cuts to.
+    if len(objects) > 1:
+        built["cuts"] = {name: camera_record(o) for name, o in objects.items() if name}
+    lights = {}
+    for light in built["lights"]:
+        lights[light] = next(i for i in ids[light] if isinstance(i, bpy.types.Object))
 
     scene.render.engine = "CYCLES"
     use_device(scene, device)
@@ -622,11 +648,33 @@ def build(path, camera, extent, spp, device):
     image.exr_codec = "ZIP"
     image.color_management = "OVERRIDE"
     image.linear_colorspace_settings.name = WORKING_SPACE
-    return scene, built
+    return scene, built, {"cameras": objects, "lights": lights, "ids": ids}
 
 
 def blender_version():
     return {"version": bpy.app.version_string, "build": bpy.app.build_hash.decode()}
+
+
+def states(header):
+    """What the script renders: the scene, or each state of a shot, by its frame (None for a
+    still scene), its camera (None for the shot's first), its lights' scales and its spp."""
+    shot, spp = header["shot"], header["karma"]["spp"]
+    if shot is None:
+        return [{"frame": None, "camera": None, "scales": {}, "moving": False, "spp": spp}]
+    result = []
+    for frame in shot["references"]:
+        scales, camera = shot_state(shot, frame)
+        still = not moving(shot, frame)
+        result.append(
+            {
+                "frame": frame,
+                "camera": camera,
+                "scales": scales,
+                "moving": not still,
+                "spp": spp if still else header["karma"].get("moving_spp", spp),
+            }
+        )
+    return result
 
 
 def render_key(path, header, built):
@@ -642,6 +690,8 @@ def render_key(path, header, built):
         "blender": blender_version(),
         "ocio": ocio_config().getCacheID(),
     }
+    if header["shot"] is not None:
+        inputs["states"] = states(header)
     key.update(json.dumps(inputs, sort_keys=True).encode())
     key.update(dependencies_digest(path).encode())
     return key.hexdigest()
@@ -650,13 +700,14 @@ def render_key(path, header, built):
 def prepare(scene_path, device):
     """The scene's header, Blender scene, what the script set in it and its render key, once
     tools/lint_scenes.py's checks pass. None for a furnace scene."""
-    _, camera, header = lint(scene_path)
+    stage, cameras, header = lint(scene_path)
     if header["karma"] is None:
         return header, None, None, None
-    scene, built = build(
-        scene_path, camera.GetPath(), header["extent"], header["karma"]["spp"], device
+    scene, built, objects = build(
+        scene_path, cameras, header["extent"], header["karma"]["spp"], device
     )
-    return header, scene, built, render_key(scene_path, header, built)
+    prepared = {"stage": stage, "scene": scene, "objects": objects}
+    return header, prepared, built, render_key(scene_path, header, built)
 
 
 def stale(scene_path):
@@ -678,30 +729,84 @@ def stale(scene_path):
     )
 
 
+def check_instances(stage, ids, frame):
+    """Fails where an instance Blender renders at `frame` isn't where pxr places it at that
+    time code, in its PointInstancer's space."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    rendered = {}
+    for i in dg.object_instances:
+        if i.is_instance and i.parent is not None:
+            local = i.parent.matrix_world.inverted() @ i.matrix_world
+            rendered.setdefault(i.parent.original, []).append(list(local.translation))
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdGeom.PointInstancer):
+            continue
+        xforms = UsdGeom.PointInstancer(prim).ComputeInstanceTransformsAtTime(frame, frame)
+        want = sorted([list(m.ExtractTranslation()) for m in xforms])
+        found = [i for i in ids.get(str(prim.GetPath()), []) if isinstance(i, bpy.types.Object)]
+        if not found:
+            fail(f"{prim.GetPath()}: not imported")
+        got = sorted(rendered.get(found[0], []))
+        if len(got) != len(want) or not np.allclose(got, want, rtol=0.0, atol=1e-5):
+            fail(
+                f"{prim.GetPath()}: at frame {frame} Blender renders instances at {got}, not {want}"
+            )
+
+
 def render(scene_path, device, provenance):
-    header, scene, built, key = prepare(scene_path, device)
+    header, prepared, built, key = prepare(scene_path, device)
     scene_id = header["id"]
     if key is None:
         print(f"{scene_id}: a furnace scene, which has no reference")
         return True
-    spp, replicas = header["karma"]["spp"], header["karma"]["replicas"]
+    scene, objects = prepared["scene"], prepared["objects"]
+    replicas = header["karma"]["replicas"]
 
     done = reference_dir(scene_path, RENDERER)
     out = done.with_name(done.name + ".partial")
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    seconds = []
-    for k, seed in enumerate(seeds(replicas)):
-        scene.cycles.seed = seed
-        scene.render.filepath = str(out / f"{k}.exr")
-        start = time.monotonic()
-        bpy.ops.render.render(write_still=True)
-        seconds.append(time.monotonic() - start)
-        if not (out / f"{k}.exr").is_file():
-            fail(f"{out / f'{k}.exr'}: not written")
-        rewrite_exr(out / f"{k}.exr", {"C": True})
-        print(f"{scene_id}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s", flush=True)
+    results = []
+    for state in states(header):
+        frame, prefix, what = state["frame"], "", scene_id
+        if frame is not None:
+            prefix, what = f"f{frame}.", f"{scene_id} frame {frame}"
+            scene.frame_set(frame)
+            check_instances(prepared["stage"], objects["ids"], frame)
+            scene.camera = objects["cameras"][state["camera"]]
+            for light, obj in objects["lights"].items():
+                energy = built["lights"][light]["energy"] * state["scales"].get(light, 1.0)
+                assign(obj.data, "energy", energy)
+        scene.cycles.samples = state["spp"]
+        seconds = []
+        for k, seed in enumerate(seeds(replicas)):
+            file = out / f"{prefix}{k}.exr"
+            scene.cycles.seed = seed
+            scene.render.filepath = str(file)
+            start = time.monotonic()
+            bpy.ops.render.render(write_still=True)
+            seconds.append(time.monotonic() - start)
+            if not file.is_file():
+                fail(f"{file}: not written")
+            rewrite_exr(file, {"C": True})
+            print(f"{what}: replica {k} (seed {seed}) in {seconds[-1]:.1f} s", flush=True)
+        files = [f"{prefix}{k}.exr" for k in range(replicas)]
+        images = [read_rgb(out / f) for f in files]
+        result = {
+            "render_seconds": seconds,
+            "replicas": files,
+            "checks": check(images, header["regions"], BT2087, converge=not state["moving"]),
+        }
+        if frame is not None:
+            result = {
+                "frame": frame,
+                "camera": str(objects["cameras"][state["camera"]].name),
+                "light_scales": state["scales"],
+                "spp": state["spp"],
+            } | result
+        results.append(result)
 
+    spp = header["karma"]["spp"]
     sidecar = {
         "scene": scene_id,
         "oracle": RENDERER,
@@ -712,23 +817,35 @@ def render(scene_path, device, provenance):
         "extent": header["extent"],
         "spp": spp,
         "seeds": seeds(replicas),
-        "render_seconds": seconds,
-        "replicas": [f"{k}.exr" for k in range(replicas)],
         "settings": SETTINGS | {"samples": spp},
         "built": built,
         "chromaticities": REC2020,
     } | provenance
-    images = [read_rgb(out / f) for f in sidecar["replicas"]]
-    checks = sidecar["checks"] = check(images, header["regions"], BT2087)
+    if header["shot"] is None:
+        (result,) = results
+        sidecar |= result
+    else:
+        parts = {
+            out / f: f"f{r['frame']}.{k}" for r in results for k, f in enumerate(r.pop("replicas"))
+        }
+        pack_exr(out / "frames.exr", parts)
+        sidecar["replicas"] = ["frames.exr"]
+        sidecar["parts"] = list(parts.values())
+        sidecar["states"] = results
+        sidecar["checks"] = {"passed": all(r["checks"]["passed"] for r in results)}
     (out / "sidecar.json").write_text(json.dumps(sidecar, indent=2) + "\n")
-    if not checks["passed"]:
-        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(checks)}")
+    if not sidecar["checks"]["passed"]:
+        failed = [r["checks"] for r in results if not r["checks"]["passed"]]
+        print(f"{scene_id}: FAILED, kept in {out}: {json.dumps(failed)}")
         return False
     replace(done, out)
-    print(
-        f"{scene_id}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
-        "the worst tile"
-    )
+    for r in results:
+        what = scene_id if "frame" not in r else f"{scene_id} frame {r['frame']}"
+        checks = r["checks"]
+        print(
+            f"{what}: passed, noise {checks['noise_rms']:.2%} rms, {checks['noise_max']:.2%} in "
+            "the worst tile"
+        )
     return True
 
 
