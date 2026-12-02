@@ -46,11 +46,12 @@ bright samples, no glossy filter, caustics traced, no light threshold, path guid
 1-pixel box pixel filter, and 64 bounces of each kind.
 
 Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
-colors are linear Rec.709, which the script converts, and Blender converts textures from the
-color space each states. Each replica is linear, scene-referred radiance in nits, in linear
-Rec.2020, with Rec.2020 chromaticities and no other header attribute than render_karma.py's
-`EXR_ATTRIBUTES`: Blender's own record the time and the file's path. The sidecar records
-Blender's version and build hash, and the device's kind, not its name.
+colors are linear Rec.709, which the script converts, and it converts 8-bit textures from the
+color space each states to float ones in the working space, with Blender's color configuration,
+as Cycles would round them to half floats. Each replica is linear, scene-referred radiance in
+nits, in linear Rec.2020, with Rec.2020 chromaticities and no other header attribute than
+render_karma.py's `EXR_ATTRIBUTES`: Blender's own record the time and the file's path. The
+sidecar records Blender's version and build hash, and the device's kind, not its name.
 """
 
 import argparse
@@ -63,6 +64,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
+import PyOpenColorIO as ocio
 from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -190,7 +192,7 @@ def open_pbr_defaults():
     if node is None:
         fail(f"pxr's shader registry has no {OPEN_PBR}")
     defaults = {}
-    for name in node.GetInputNames():
+    for name in node.GetShaderInputNames():
         value = node.GetShaderInput(name).GetDefaultValue()
         if value is not None:
             defaults[name] = value
@@ -214,6 +216,34 @@ def producer(usd_input):
     if len(attrs) != 1 or not UsdShade.Output.IsOutput(attrs[0]):
         fail(f"{usd_input.GetAttr().GetPath()}: not connected to one shader output")
     return UsdShade.Shader(attrs[0].GetPrim())
+
+
+def float_texture(path, space):
+    """The texture as a float image in the working space. Cycles keeps an 8-bit texture that
+    it has to convert as half floats, which moves albedos by up to 1e-3, so the script
+    converts it at full precision with Blender's own color configuration."""
+    source = bpy.data.images.load(str(path), check_existing=False)
+    source.colorspace_settings.name = space
+    if source.is_float:
+        return source
+    width, height = source.size
+    rgba = np.empty(width * height * 4, dtype=np.float32)
+    source.pixels.foreach_get(rgba)
+    rgba = rgba.reshape(-1, 4)
+    rgb = np.ascontiguousarray(rgba[:, :3])
+    config = ocio.Config.CreateFromFile(
+        str(Path(bpy.utils.resource_path("LOCAL")) / "datafiles/colormanagement/config.ocio")
+    )
+    config.getProcessor(space, WORKING_SPACE).getDefaultCPUProcessor().applyRGB(rgb)
+    # Blender's float images hold associated alpha, its 8-bit ones unassociated.
+    rgba[:, :3] = rgb * rgba[:, 3:]
+    image = bpy.data.images.new(
+        f"{source.name} {WORKING_SPACE}", width, height, alpha=True, float_buffer=True
+    )
+    image.colorspace_settings.name = WORKING_SPACE
+    image.pixels.foreach_set(rgba.ravel())
+    bpy.data.images.remove(source)
+    return image
 
 
 def image_node(tree, shader, images, scene_dir):
@@ -254,9 +284,7 @@ def image_node(tree, shader, images, scene_dir):
     # One image per file and color space, as Blender's image has one.
     key = (str(path), TEXTURE_SPACES[space])
     if key not in images:
-        image = bpy.data.images.load(str(path), check_existing=False)
-        image.colorspace_settings.name = TEXTURE_SPACES[space]
-        images[key] = image
+        images[key] = float_texture(path, TEXTURE_SPACES[space])
     node = tree.nodes.new("ShaderNodeTexImage")
     node.image = images[key]
     node.interpolation = filtering
