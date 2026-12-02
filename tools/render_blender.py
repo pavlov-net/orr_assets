@@ -60,7 +60,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from pxr import Usd, UsdLux, UsdShade
+from pxr import Gf, Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -143,10 +143,56 @@ def working_color(attr):
     return (BT2087 @ np.asarray(attr.Get(), dtype=np.float64)).tolist()
 
 
+def assign(owner, name, value):
+    """Sets a Blender property and fails where Blender keeps another value, as it clamps one
+    outside the property's range."""
+    setattr(owner, name, value)
+    got = getattr(owner, name)
+    if isinstance(value, (bool, str)) or value is None:
+        same = got == value
+    else:
+        same = np.allclose(np.asarray(got, dtype=np.float64), value, rtol=1e-6, atol=0.0)
+    if not same:
+        fail(f"{owner!r}.{name} is {got!r} where the scene gives {value!r}")
+    return got
+
+
+def world_scale(prim):
+    """The uniform scale of the prim's world transform; fails on a non-uniform one."""
+    world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    scales = [
+        world.TransformDir(axis).GetLength()
+        for axis in (Gf.Vec3d(1, 0, 0), Gf.Vec3d(0, 1, 0), Gf.Vec3d(0, 0, 1))
+    ]
+    if max(scales) - min(scales) > 1e-6 * max(scales):
+        fail(f"{prim.GetPath()}: under a non-uniform scale")
+    return scales[0]
+
+
 def unvarying(prim):
+    """Fails on a prim whose values, or whose transform, vary in time."""
     for attr in prim.GetAttributes():
         if attr.GetNumTimeSamples():
             fail(f"{attr.GetPath()}: varies in time, which the script reads at one time")
+    up = prim
+    while up and not up.IsPseudoRoot():
+        if up.IsA(UsdGeom.Xformable) and UsdGeom.Xformable(up).TransformMightBeTimeVarying():
+            fail(f"{prim.GetPath()}: its transform varies in time")
+        up = up.GetParent()
+
+
+def open_pbr_defaults():
+    """`open_pbr_surface`'s inputs and their defaults, from its MaterialX nodedef, which orr
+    and Karma take an input the scene doesn't author from."""
+    node = Sdr.Registry().GetShaderNodeByIdentifier(OPEN_PBR)
+    if node is None:
+        fail(f"pxr's shader registry has no {OPEN_PBR}")
+    defaults = {}
+    for name in node.GetInputNames():
+        value = node.GetShaderInput(name).GetDefaultValue()
+        if value is not None:
+            defaults[name] = value
+    return defaults
 
 
 def socket_name(name):
@@ -227,8 +273,9 @@ def image_node(tree, shader, images, scene_dir):
     }
 
 
-def open_pbr_material(bl_material, shader, images, scene_dir):
-    """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and returns what it set."""
+def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
+    """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
+    `defaults` for those it doesn't author, and returns what it set."""
     unvarying(shader.GetPrim())
     if bl_material.node_tree is None:
         bl_material.use_nodes = True
@@ -238,28 +285,42 @@ def open_pbr_material(bl_material, shader, images, scene_dir):
     out = tree.nodes.new("ShaderNodeOutputMaterial")
     out.target = "ALL"
     tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    authored = {i.GetBaseName(): i for i in shader.GetInputs()}
     mapped = {}
-    for usd_input in shader.GetInputs():
-        attr = usd_input.GetAttr()
-        name = socket_name(usd_input.GetBaseName())
-        socket = bsdf.inputs.get(name)
+    for name in sorted(set(defaults) | set(authored)):
+        what = authored[name].GetAttr().GetPath() if name in authored else f"{OPEN_PBR}.{name}"
+        socket = bsdf.inputs.get(socket_name(name))
         if socket is None:
-            fail(f"{attr.GetPath()}: the OpenPBR BSDF node has no socket {name!r}")
-        if usd_input.HasConnectedSource():
+            fail(f"{what}: the OpenPBR BSDF node has no socket {socket_name(name)!r}")
+        usd_input = authored.get(name)
+        if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
             if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
-                fail(f"{attr.GetPath()}: connected to {source.GetIdAttr().Get()}, not {IMAGE}")
+                fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {IMAGE}")
             node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
             tree.links.new(node.outputs["Color"], socket)
-        elif attr.GetTypeName().role == "Color":
-            socket.default_value = (*working_color(attr), 1.0)
-            mapped[socket.name] = list(socket.default_value)[:3]
-        elif socket.type == "BOOLEAN":
-            socket.default_value = bool(attr.Get())
-            mapped[socket.name] = socket.default_value
+            continue
+        if usd_input is not None:
+            value = usd_input.GetAttr().Get()
+            color = usd_input.GetAttr().GetTypeName().role == "Color"
         else:
-            socket.default_value = float(attr.Get())
-            mapped[socket.name] = socket.default_value
+            # The nodedef's colors are linear Rec.709, MaterialX's default space.
+            value, color = defaults[name], socket.type == "RGBA"
+        if socket.type == "RGBA":
+            if not color:
+                fail(f"{what}: not a color, for the color socket {socket.name!r}")
+            rgb = (
+                working_color(usd_input.GetAttr())
+                if usd_input is not None
+                else ((BT2087 @ np.asarray(value, dtype=np.float64)).tolist())
+            )
+            mapped[socket.name] = list(assign(socket, "default_value", (*rgb, 1.0)))[:3]
+        elif socket.type == "BOOLEAN":
+            mapped[socket.name] = assign(socket, "default_value", bool(value))
+        elif socket.type in ("VALUE", "INT"):
+            mapped[socket.name] = assign(socket, "default_value", float(value))
+        else:
+            fail(f"{what}: a {socket.type} socket, which the script doesn't set")
     return mapped
 
 
@@ -270,67 +331,59 @@ def set_light(obj, prim):
         name = attr.GetName()
         if attr.HasAuthoredValue() and name.startswith(("inputs:shaping:", "inputs:shadow:")):
             fail(f"{attr.GetPath()}: authored, which the script doesn't map")
+    kinds = {UsdLux.DistantLight: "SUN", UsdLux.RectLight: "AREA", UsdLux.SphereLight: "POINT"}
+    kind = next((k for t, k in kinds.items() if prim.IsA(t)), None)
+    if kind is None:
+        fail(f"{prim.GetPath()}: a {prim.GetTypeName()} light, which the script doesn't map")
+    if obj.type != "LIGHT" or obj.data.type != kind:
+        fail(f"{prim.GetPath()}: imported as {obj.type} {getattr(obj.data, 'type', '')}")
     light = obj.data
     api = UsdLux.LightAPI(prim)
     if api.GetEnableColorTemperatureAttr().Get():
         fail(f"{prim.GetPath()}: a color temperature, which the script doesn't map")
     radiance = api.GetIntensityAttr().Get() * 2.0 ** api.GetExposureAttr().Get()
     normalize = bool(api.GetNormalizeAttr().Get())
-    light.color = working_color(api.GetColorAttr())
-    light.exposure = 0.0
-    light.normalize = normalize
-    light.diffuse_factor = api.GetDiffuseAttr().Get()
-    light.specular_factor = api.GetSpecularAttr().Get()
-    if prim.IsA(UsdLux.DistantLight):
-        if light.type != "SUN":
-            fail(f"{prim.GetPath()}: imported as a {light.type} light")
+    set_ = {
+        "type": kind,
+        "color": list(assign(light, "color", working_color(api.GetColorAttr()))),
+        "exposure": assign(light, "exposure", 0.0),
+        "normalize": assign(light, "normalize", normalize),
+        "diffuse_factor": assign(light, "diffuse_factor", api.GetDiffuseAttr().Get()),
+        "specular_factor": assign(light, "specular_factor", api.GetSpecularAttr().Get()),
+    }
+    if kind == "SUN":
         if normalize:
             fail(f"{prim.GetPath()}: a normalized distant light, which the script can't map")
-        light.angle = math.radians(UsdLux.DistantLight(prim).GetAngleAttr().Get())
-        light.energy = radiance
-        obj.visible_camera = True
-    elif prim.IsA(UsdLux.RectLight):
-        if light.type != "AREA" or light.shape != "RECTANGLE":
-            fail(f"{prim.GetPath()}: imported as a {light.type} light")
+        angle = math.radians(UsdLux.DistantLight(prim).GetAngleAttr().Get())
+        set_["angle"] = assign(light, "angle", angle)
+        set_["energy"] = assign(light, "energy", radiance)
+        set_["visible_camera"] = assign(obj, "visible_camera", True)
+    elif kind == "AREA":
+        if light.shape != "RECTANGLE":
+            fail(f"{prim.GetPath()}: imported as a {light.shape} area light")
         if UsdLux.RectLight(prim).GetTextureFileAttr().Get():
             fail(f"{prim.GetPath()}: a textured rect light, which the script doesn't map")
-        light.energy = radiance * math.pi
-        obj.visible_camera = False
-    elif prim.IsA(UsdLux.SphereLight):
-        if light.type != "POINT":
-            fail(f"{prim.GetPath()}: imported as a {light.type} light")
+        set_["energy"] = assign(light, "energy", radiance * math.pi)
+        set_["visible_camera"] = assign(obj, "visible_camera", False)
+    else:
         sphere = UsdLux.SphereLight(prim)
-        light.use_soft_falloff = False
+        # Blender's point radius takes no scale from its object, so the scene's must be 1.
+        scale = world_scale(prim)
+        if abs(scale - 1.0) > 1e-6:
+            fail(f"{prim.GetPath()}: a sphere light under a scale of {scale}")
+        radius = sphere.GetRadiusAttr().Get()
+        set_["soft_falloff"] = assign(light, "use_soft_falloff", False)
         if sphere.GetTreatAsPointAttr().Get():
             if normalize:
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
-            scale = obj.matrix_world.to_scale()
-            if max(scale) - min(scale) > 1e-6 * max(scale):
-                fail(f"{prim.GetPath()}: a point light under a non-uniform scale")
-            radius = sphere.GetRadiusAttr().Get() * scale[0]
             if not radius > 0.0:
                 fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
-            light.shadow_soft_size = 0.0
-            light.energy = radiance * math.pi * radius**2 * math.pi
+            set_["radius"] = assign(light, "shadow_soft_size", 0.0)
+            set_["energy"] = assign(light, "energy", radiance * math.pi * radius**2 * math.pi)
         else:
-            light.shadow_soft_size = sphere.GetRadiusAttr().Get()
-            light.energy = radiance * math.pi
-        obj.visible_camera = False
-    else:
-        fail(f"{prim.GetPath()}: a {prim.GetTypeName()}, which the script doesn't map")
-    set_ = {
-        "type": light.type,
-        "energy": light.energy,
-        "color": list(light.color),
-        "normalize": light.normalize,
-        "diffuse_factor": light.diffuse_factor,
-        "specular_factor": light.specular_factor,
-        "visible_camera": obj.visible_camera,
-    }
-    if light.type == "SUN":
-        set_["angle"] = light.angle
-    elif light.type == "POINT":
-        set_["radius"] = light.shadow_soft_size
+            set_["radius"] = assign(light, "shadow_soft_size", radius)
+            set_["energy"] = assign(light, "energy", radiance * math.pi)
+        set_["visible_camera"] = assign(obj, "visible_camera", False)
     return set_
 
 
@@ -346,18 +399,33 @@ def set_dome(world, prim):
     if background is None or len(textures) != int(textured):
         fail(f"{prim.GetPath()}: imported as {len(textures)} environment textures")
     color = working_color(api.GetColorAttr())
-    if textured and not np.allclose(color, 1.0):
-        fail(f"{prim.GetPath()}: a tinted textured dome, which the script doesn't map")
-    background.inputs["Strength"].default_value = (
-        api.GetIntensityAttr().Get() * 2.0 ** api.GetExposureAttr().Get()
-    )
+    strength = api.GetIntensityAttr().Get() * 2.0 ** api.GetExposureAttr().Get()
+    built = {"strength": assign(background.inputs["Strength"], "default_value", strength)}
     if not textured:
-        background.inputs["Color"].default_value = (*color, 1.0)
-    return {
-        "strength": background.inputs["Strength"].default_value,
-        "color": list(background.inputs["Color"].default_value)[:3],
-        "texture": textures[0].image.name if textured else None,
+        built["color"] = list(assign(background.inputs["Color"], "default_value", (*color, 1.0)))
+        return built
+    if not np.allclose(color, 1.0):
+        fail(f"{prim.GetPath()}: a tinted textured dome, which the script doesn't map")
+    dome = UsdLux.DomeLight(prim)
+    if dome.GetTextureFormatAttr().Get() != "latlong":
+        fail(f"{prim.GetPath()}: texture:format {dome.GetTextureFormatAttr().Get()}, not latlong")
+    file_attr = dome.GetTextureFileAttr()
+    space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
+    if space not in TEXTURE_SPACES:
+        fail(f"{file_attr.GetPath()}: color space {space!r}, which the script doesn't map")
+    image = textures[0].image
+    if image is None:
+        fail(f"{file_attr.GetPath()}: not loaded")
+    assign(image.colorspace_settings, "name", TEXTURE_SPACES[space])
+    built["texture"] = {
+        "file": Path(file_attr.Get().resolvedPath).name,
+        "color_space": TEXTURE_SPACES[space],
+        "interpolation": textures[0].interpolation,
+        "rotation": list(
+            next(n for n in nodes if n.type == "MAPPING").inputs["Rotation"].default_value
+        ),
     }
+    return built
 
 
 class OrrImport(bpy.types.USDHook):
@@ -381,8 +449,13 @@ class OrrImport(bpy.types.USDHook):
 
         built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
         images = {}
-        for prim in stage.Traverse():
+        defaults = open_pbr_defaults()
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
+            if prim.IsInstanceProxy() and (
+                prim.IsA(UsdShade.Material) or prim.HasAPI(UsdLux.LightAPI)
+            ):
+                fail(f"{path}: a material or light in an instance, which the script can't set")
             if prim.IsA(UsdShade.Material):
                 shader, _, _ = UsdShade.Material(prim).ComputeSurfaceSource("mtlx")
                 if not shader or shader.GetIdAttr().Get() != OPEN_PBR:
@@ -391,7 +464,7 @@ class OrrImport(bpy.types.USDHook):
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
                 if materials:
                     built["materials"][path] = open_pbr_material(
-                        materials[0], shader, images, scene_dir
+                        materials[0], shader, defaults, images, scene_dir
                     )
             elif prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DomeLight_1):
                 if built["world"] is not None:
@@ -404,6 +477,8 @@ class OrrImport(bpy.types.USDHook):
 
 
 def use_device(scene, device):
+    if device is None:
+        return
     if device == "CPU":
         scene.cycles.device = "CPU"
         return
@@ -511,8 +586,9 @@ def prepare(scene_path, device):
     return header, scene, built, render_key(scene_path, header, built)
 
 
-def stale(scene_path, device):
-    header, _, _, key = prepare(scene_path, device)
+def stale(scene_path):
+    # The key leaves the device out, as it renders the same image, so stale needs none.
+    header, _, _, key = prepare(scene_path, None)
     if key is None:
         return False
     directory = reference_dir(scene_path, RENDERER)
@@ -600,12 +676,12 @@ def main():
     scenes = [scene.resolve() for scene in args.scenes]
     if args.stale:
         for scene in scenes:
-            if stale(scene, args.device):
+            if stale(scene):
                 print(scene)
         return
     # Every scene first, so that a bad one fails before anything renders.
     for scene in scenes:
-        lint(scene)
+        prepare(scene, None)
     provenance = {
         "blender_version": bpy.app.version_string,
         "blender_build": bpy.app.build_hash.decode(),
