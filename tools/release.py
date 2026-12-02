@@ -2,7 +2,7 @@
 pin. Run it with hython, as tools/render.py, from a clean checkout of a commit that is on
 GitHub, once tools/render.py has rendered every scene's reference with its renderer:
 
-    hython tools/release.py              # tag render-YYYY.MM.DD, today's date
+    hython tools/release.py              # tag render-YYYY.MM.DD, or .2, .3... if taken today
     hython tools/release.py --tag render-2026.12.01.2
     hython tools/release.py --dry-run    # lay the release out under build/release/ only
 
@@ -155,23 +155,39 @@ def found(api_path):
     return run.returncode == 0
 
 
+def taken(tag):
+    """Whether `tag` names a release, a draft or a tag left from a deleted release: a new
+    release would get its commit, or gh would act on the old draft."""
+    return found(f"git/ref/tags/{tag}") or release("view", tag, check=False, quiet=True)
+
+
+def free_tag(day, check):
+    """`day`'s first tag no release has taken, `day` then `day.2`, `day.3`...; `day` itself
+    where `check` is off."""
+    tag, n = day, 1
+    while check and taken(tag):
+        n += 1
+        tag = f"{day}.{n}"
+    return tag
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--tag", default=time.strftime("render-%Y.%m.%d"))
+    parser.add_argument("--tag", help="the release's tag; by default today's first free one")
     parser.add_argument("--dry-run", action="store_true", help="lay the release out, publish none")
     args = parser.parse_args()
 
     if not args.dry_run and git("status", "--porcelain", "--", "scenes", "tools"):
         fail("scenes/ or tools/ has changes that aren't committed, which the release wouldn't name")
+    if args.tag is None:
+        args.tag = free_tag(time.strftime("render-%Y.%m.%d"), check=not args.dry_run)
     if not TAG.fullmatch(args.tag):
         fail(f"tag {args.tag} isn't render-YYYY.MM.DD or render-YYYY.MM.DD.N")
     commit = git("rev-parse", "HEAD")
     if not args.dry_run:
         if not found(f"commits/{commit}"):
             fail(f"{commit} isn't on GitHub; push it first")
-        # A release, a draft or a tag left from a deleted release: the new one would get its
-        # commit, or gh would act on the old draft.
-        if found(f"git/ref/tags/{args.tag}") or release("view", args.tag, check=False, quiet=True):
+        if taken(args.tag):
             fail(f"{args.tag} is taken; pass another --tag")
     lists = playlists()
 
