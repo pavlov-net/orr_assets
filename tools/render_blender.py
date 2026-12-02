@@ -236,14 +236,16 @@ def ocio_config():
     management follows $OCIO, so another config there fails: hython, for one, sets it to
     Houdini's."""
     if ocio_config.config is None:
-        path = bpy.utils.system_resource("DATAFILES", path="colormanagement/config.ocio")
-        if not path or not Path(path).is_file():
+        # system_resource finds directories, not files.
+        directory = bpy.utils.system_resource("DATAFILES", path="colormanagement")
+        path = Path(directory) / "config.ocio" if directory else None
+        if path is None or not path.is_file():
             fail(f"no OCIO config at {path!r}")
         if (other := os.environ.get("OCIO")) and not (
             Path(other).is_file() and Path(other).samefile(path)
         ):
             fail(f"OCIO is {other!r}, not Blender's own config; unset it")
-        ocio_config.config = ocio.Config.CreateFromFile(path)
+        ocio_config.config = ocio.Config.CreateFromFile(str(path))
     return ocio_config.config
 
 
