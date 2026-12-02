@@ -469,7 +469,7 @@ def length_overrides(stage):
             attr = usd_input.GetAttr() if usd_input else None
             if usd_input and usd_input.HasConnectedSource():
                 fail(f"{attr.GetPath()}: a connected length, which the script doesn't scale")
-            if attr and attr.GetNumTimeSamples():
+            if attr and attr.ValueMightBeTimeVarying():
                 fail(f"{attr.GetPath()}: a length that varies in time")
             value = attr.Get() if attr and attr.HasAuthoredValue() else default
             if value:
