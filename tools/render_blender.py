@@ -180,7 +180,7 @@ def unvarying(prim):
     time and Blender's importer the render frame."""
     for attr in prim.GetAttributes():
         if attr.GetNumTimeSamples() or attr.ValueMightBeTimeVarying():
-            fail(f"{attr.GetPath()}: varies in time, which the script doesn't read")
+            fail(f"{attr.GetPath()}: has time samples, and the script reads the default time")
 
 
 def open_pbr_defaults():
@@ -203,6 +203,11 @@ def socket_name(name):
     return " ".join("IOR" if w == "ior" else w.capitalize() for w in name.split("_"))
 
 
+def valued(usd_input):
+    """Whether a shader input has a value or a connection, which orr reads it by."""
+    return usd_input.HasConnectedSource() or usd_input.GetAttr().HasValue()
+
+
 def producer(usd_input):
     """The shader whose output an input reads, through node graphs."""
     attrs = usd_input.GetValueProducingAttributes()
@@ -213,7 +218,7 @@ def producer(usd_input):
 
 def image_node(tree, shader, images, scene_dir):
     """An Image Texture node for an `image` shader, and what it maps, for the render key."""
-    inputs = {i.GetBaseName(): i for i in shader.GetInputs()}
+    inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
         fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
@@ -292,10 +297,10 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         if socket is None:
             fail(f"{what}: the OpenPBR BSDF node has no socket {socket_name(name)!r}")
         usd_input = authored.get(name)
-        if usd_input is not None and not (
-            usd_input.HasConnectedSource() or usd_input.GetAttr().HasValue()
-        ):
+        if usd_input is not None and not valued(usd_input):
             usd_input = None  # declared without a value: the default, as orr reads it
+        if usd_input is None and name not in defaults:
+            fail(f"{what}: no value, and the nodedef gives no default")
         if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
             if source.GetIdAttr().Get() != IMAGE or socket.type != "RGBA":
@@ -459,9 +464,12 @@ class OrrImport(bpy.types.USDHook):
         built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
         images = {}
         defaults = None
+        # Every prim, classes and overs too, which connections can reach.
+        everything = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
+            unvarying(prim)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
-            unvarying(prim)
             if prim.IsInstanceProxy() and (
                 prim.IsA(UsdShade.Material) or prim.HasAPI(UsdLux.LightAPI)
             ):
