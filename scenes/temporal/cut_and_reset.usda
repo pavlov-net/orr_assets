@@ -1,0 +1,221 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "D09"
+            string[] tags = ["temporal"]
+            int[] extent = [256, 256]
+            dictionary karma = {
+                int spp = 16384
+                int replicas = 2
+            }
+            dictionary shot = {
+                int frames = 112
+                string camera = "/World/Camera"
+                int[] references = [0, 32, 72]
+                dictionary events = {
+                    dictionary cut = {
+                        int frame = 32
+                        string camera = "/World/CloseUp"
+                    }
+                    dictionary dim = {
+                        int frame = 72
+                        string light = "/World/Light"
+                        double scale = 0.25
+                        bool reset = 1
+                    }
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """D09: the Cornell Box cut from its published camera to a close-up of the short block at frame 32, then at frame 72 its ceiling light dims to a quarter with a reset of the lighting history, as an application resets it when its world changes at once.
+Geometry, light and camera: https://www.graphics.cornell.edu/online/box/data.html (millimeters, here meters; the light 0.1 mm under the ceiling). Reflectances and light radiance: Benedikt Bitterli's public-domain Cornell Box (https://benedikt-bitterli.me/resources/, as in Tungsten's data/example-scenes/cornell-box/scene.json), read as linear Rec.709. The close-up camera is this scene's own."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.35
+        float horizontalAperture = 0.25
+        float verticalAperture = 0.25
+        matrix4d xformOp:transform = ( (-1, 0, 0, 0), (0, 1, 0, 0), (0, 0, -1, 0), (0.278, 0.273, -0.8, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Camera "CloseUp"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.35
+        float horizontalAperture = 0.25
+        float verticalAperture = 0.25
+        matrix4d xformOp:transform = ( (-0.7612432, 0, -0.6484665, 0), (-0.3185116, 0.87106, 0.3739049, 0), (0.5648532, 0.4911767, -0.6630885, 0), (0.42, 0.3, -0.1, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "White"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/White/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.725, 0.71, 0.68)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Red"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Red/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.63, 0.065, 0.05)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Green"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Green/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.14, 0.45, 0.091)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+
+    def RectLight "Light"
+    {
+        color3f inputs:color = (1, 0.7058824, 0.2352941)
+        float inputs:intensity = 17
+        float inputs:height = 0.105
+        bool inputs:normalize = 0
+        float inputs:width = 0.13
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0.278, 0.5487, 0.2795, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0, 0, 0), (0.5528, 0, 0.5592)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/White>
+        point3f[] points = [
+            (0.5528, 0, 0), (0, 0, 0), (0, 0, 0.5592), (0.5496, 0, 0.5592)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Ceiling" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0, 0.5488, 0), (0.556, 0.5488, 0.5592)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/White>
+        point3f[] points = [
+            (0.556, 0.5488, 0), (0.556, 0.5488, 0.5592), (0, 0.5488, 0.5592), (0, 0.5488, 0)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "BackWall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0, 0, 0.5592), (0.556, 0.5488, 0.5592)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/White>
+        point3f[] points = [
+            (0.5496, 0, 0.5592), (0, 0, 0.5592), (0, 0.5488, 0.5592), (0.556, 0.5488, 0.5592)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "RightWall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0, 0, 0), (0, 0.5488, 0.5592)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Green>
+        point3f[] points = [
+            (0, 0, 0.5592), (0, 0, 0), (0, 0.5488, 0), (0, 0.5488, 0.5592)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "LeftWall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0.5496, 0, 0), (0.556, 0.5488, 0.5592)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Red>
+        point3f[] points = [
+            (0.5528, 0, 0), (0.5496, 0, 0.5592), (0.556, 0.5488, 0.5592), (0.556, 0.5488, 0)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "ShortBlock" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0.082, 0, 0.065), (0.29, 0.165, 0.272)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19]
+        rel material:binding = </World/Looks/White>
+        point3f[] points = [
+            (0.13, 0.165, 0.065), (0.082, 0.165, 0.225), (0.24, 0.165, 0.272), (0.29, 0.165, 0.114),
+            (0.29, 0, 0.114), (0.29, 0.165, 0.114), (0.24, 0.165, 0.272), (0.24, 0, 0.272),
+            (0.13, 0, 0.065), (0.13, 0.165, 0.065), (0.29, 0.165, 0.114), (0.29, 0, 0.114),
+            (0.082, 0, 0.225), (0.082, 0.165, 0.225), (0.13, 0.165, 0.065), (0.13, 0, 0.065),
+            (0.24, 0, 0.272), (0.24, 0.165, 0.272), (0.082, 0.165, 0.225), (0.082, 0, 0.225)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "TallBlock" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(0.265, 0, 0.247), (0.472, 0.33, 0.456)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19]
+        rel material:binding = </World/Looks/White>
+        point3f[] points = [
+            (0.423, 0.33, 0.247), (0.265, 0.33, 0.296), (0.314, 0.33, 0.456), (0.472, 0.33, 0.406),
+            (0.423, 0, 0.247), (0.423, 0.33, 0.247), (0.472, 0.33, 0.406), (0.472, 0, 0.406),
+            (0.472, 0, 0.406), (0.472, 0.33, 0.406), (0.314, 0.33, 0.456), (0.314, 0, 0.456),
+            (0.314, 0, 0.456), (0.314, 0.33, 0.456), (0.265, 0.33, 0.296), (0.265, 0, 0.296),
+            (0.265, 0, 0.296), (0.265, 0.33, 0.296), (0.423, 0.33, 0.247), (0.423, 0, 0.247)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+}
