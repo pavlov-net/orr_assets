@@ -120,7 +120,7 @@ FILTERS = {"closest": "Closest", "linear": "Linear", "cubic": "Cubic"}
 ADDRESS_MODES = {"clamp": "EXTEND", "periodic": "REPEAT", "mirror": "MIRROR", "constant": "CLIP"}
 # The image node's inputs the script maps; any other authored one fails.
 IMAGE_INPUTS = {"file", "filtertype", "uaddressmode", "vaddressmode", "texcoord"}
-# UsdUVTexture's wrap modes and source color spaces, as Blender names them.
+# UsdUVTexture's wrap modes, as Blender names them.
 WRAP_MODES = {"clamp": "EXTEND", "repeat": "REPEAT", "mirror": "MIRROR", "black": "CLIP"}
 # Only raw: orr reads a channel of an sRGB file with its curve and without its primaries, where
 # converting the file to the working space would mix them.
@@ -321,6 +321,10 @@ def image_node(tree, shader, images, scene_dir, data=False):
     path = Path(asset.resolvedPath)
     if not path.is_file():
         fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
+    # MaterialX reads a file's channels as they are and zero past them, so a color3 image of a
+    # gray file is red, where Blender repeats the gray.
+    if not data and oiio.ImageBuf(str(path)).spec().nchannels < 3:
+        fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
 
     def token(name, default, table):
         value = inputs[name].Get() if name in inputs else default

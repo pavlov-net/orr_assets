@@ -13,7 +13,7 @@
     }
     defaultPrim = "World"
     doc = """S11: a checkered floor seen at a grazing angle, its right half through an upright window of smooth thin-walled glass 0.7 m tall, under a sun and a dim sky. The window bends no ray, so the floor behind it is the floor beside it dimmed by its transmittance: its texture should blur and alias alike on both sides, whatever footprint and mip level the hits behind the window take.
-checker.png is 16 x 16 checks of sRGB codes 51 and 204, 32 px each, repeated every 2.5 m, so each check is 15.6 cm. The sun, 60 degrees up, shines along the window's plane from the left, so it lights the floor on both sides directly: only the edge of its 5-degree disc meets the glass, over a strip of floor within 4 cm of the window's foot."""
+checker.png is 16 x 16 gray checks, RGB codes 51 and 204, 32 px each, an RGB file as MaterialX reads a one-channel file's color as red alone. They repeat every 2.5 m, so each check is 15.6 cm. The sun, 60 degrees up, shines along the window's plane from the left, so it lights the floor on both sides directly: only the edge of its 5-degree disc meets the glass, over a strip of floor within 4 cm of the window's foot."""
     metersPerUnit = 1
     upAxis = "Y"
 )
