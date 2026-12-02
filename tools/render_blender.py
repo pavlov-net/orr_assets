@@ -25,7 +25,8 @@ hook:
 - materials: the importer reads only UsdPreviewSurface, so each material whose surface is
   MaterialX's `open_pbr_surface` becomes an OpenPBR BSDF node with the same inputs. An input is
   a value, or an `image` node (`ND_image_color3`) whose texture coordinates are a
-  `geompropvalue` UV set or the default one;
+  `geompropvalue` UV set or the default one. `transmission_depth` and `subsurface_radius` are
+  in OpenPBR's centimeters, as a USD input states no unit, and the scene must be in meters;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -60,7 +61,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from pxr import Gf, Sdr, Usd, UsdGeom, UsdLux, UsdShade
+from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -104,6 +105,10 @@ FILTERS = {"closest": "Closest", "linear": "Linear", "cubic": "Cubic"}
 ADDRESS_MODES = {"clamp": "EXTEND", "periodic": "REPEAT", "mirror": "MIRROR", "constant": "CLIP"}
 # The image node's inputs the script maps; any other authored one fails.
 IMAGE_INPUTS = {"file", "filtertype", "uaddressmode", "vaddressmode", "texcoord"}
+# `open_pbr_surface` lengths, which OpenPBR states in centimeters when the input gives no unit,
+# as USD inputs don't; Blender takes them in meters.
+LENGTHS = {"transmission_depth", "subsurface_radius"}
+CENTIMETER = 0.01
 
 # Cycles' scene settings.
 SETTINGS = {
@@ -158,26 +163,34 @@ def assign(owner, name, value):
 
 
 def world_scale(prim):
-    """The uniform scale of the prim's world transform; fails on a non-uniform one."""
+    """The uniform scale of the prim's world transform; fails on a non-uniform or sheared one."""
     world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-    scales = [
-        world.TransformDir(axis).GetLength()
-        for axis in (Gf.Vec3d(1, 0, 0), Gf.Vec3d(0, 1, 0), Gf.Vec3d(0, 0, 1))
-    ]
-    if max(scales) - min(scales) > 1e-6 * max(scales):
-        fail(f"{prim.GetPath()}: under a non-uniform scale")
-    return scales[0]
+    linear = np.array([[world[i][j] for j in range(3)] for i in range(3)])
+    gram = linear @ linear.T
+    square = np.trace(gram) / 3.0
+    if not np.allclose(gram, square * np.eye(3), rtol=0.0, atol=1e-6 * square):
+        fail(f"{prim.GetPath()}: under a non-uniform scale or a shear")
+    return float(np.sqrt(square))
 
 
 def unvarying(prim):
-    """Fails on a prim whose values, or whose transform, vary in time."""
+    """Fails on a prim with time samples, as the script reads values at the default time."""
     for attr in prim.GetAttributes():
         if attr.GetNumTimeSamples():
-            fail(f"{attr.GetPath()}: varies in time, which the script reads at one time")
+            fail(f"{attr.GetPath()}: has time samples, which the script doesn't read")
+
+
+def fixed_transform(prim):
+    """Fails on a prim whose world transform has time samples, as `world_scale` and the dome's
+    mapping read it at the default time."""
     up = prim
     while up and not up.IsPseudoRoot():
-        if up.IsA(UsdGeom.Xformable) and UsdGeom.Xformable(up).TransformMightBeTimeVarying():
-            fail(f"{prim.GetPath()}: its transform varies in time")
+        if up.IsA(UsdGeom.Xformable):
+            xformable = UsdGeom.Xformable(up)
+            if any(op.GetAttr().GetNumTimeSamples() for op in xformable.GetOrderedXformOps()):
+                fail(f"{prim.GetPath()}: the transform of {up.GetPath()} has time samples")
+            if xformable.GetResetXformStack():
+                break
         up = up.GetParent()
 
 
@@ -300,25 +313,30 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
             tree.links.new(node.outputs["Color"], socket)
             continue
+        if usd_input is None and socket.type == "VECTOR":
+            continue  # geometry_normal and the like: the node's default reads the geometry's
         if usd_input is not None:
             value = usd_input.GetAttr().Get()
             color = usd_input.GetAttr().GetTypeName().role == "Color"
         else:
-            # The nodedef's colors are linear Rec.709, MaterialX's default space.
             value, color = defaults[name], socket.type == "RGBA"
         if socket.type == "RGBA":
             if not color:
                 fail(f"{what}: not a color, for the color socket {socket.name!r}")
-            rgb = (
-                working_color(usd_input.GetAttr())
-                if usd_input is not None
-                else ((BT2087 @ np.asarray(value, dtype=np.float64)).tolist())
-            )
+            # Unauthored defaults go in as they are, as orr takes them in its working space;
+            # the only one that isn't gray is subsurface_radius_scale.
+            rgb = working_color(usd_input.GetAttr()) if usd_input is not None else list(value)
             mapped[socket.name] = list(assign(socket, "default_value", (*rgb, 1.0)))[:3]
-        elif socket.type == "BOOLEAN":
+            continue
+        if color or not isinstance(value, (bool, int, float)):
+            fail(f"{what}: {value!r}, not a scalar, for the {socket.type} socket {socket.name!r}")
+        if socket.type == "BOOLEAN":
             mapped[socket.name] = assign(socket, "default_value", bool(value))
-        elif socket.type in ("VALUE", "INT"):
-            mapped[socket.name] = assign(socket, "default_value", float(value))
+        elif socket.type == "VALUE":
+            scale = CENTIMETER if name in LENGTHS else 1.0
+            mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
+        elif socket.type == "INT":
+            mapped[socket.name] = assign(socket, "default_value", int(value))
         else:
             fail(f"{what}: a {socket.type} socket, which the script doesn't set")
     return mapped
@@ -327,6 +345,7 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
 def set_light(obj, prim):
     """Gives the light UsdLux's radiance, and returns what it set; see the module's doc."""
     unvarying(prim)
+    fixed_transform(prim)
     for attr in prim.GetAttributes():
         name = attr.GetName()
         if attr.HasAuthoredValue() and name.startswith(("inputs:shaping:", "inputs:shadow:")):
@@ -391,6 +410,7 @@ def set_dome(world, prim):
     """Sets the world's background strength from the DomeLight, and its color when it has no
     texture."""
     unvarying(prim)
+    fixed_transform(prim)
     api = UsdLux.LightAPI(prim)
     nodes = world.node_tree.nodes
     background = next((n for n in nodes if n.type == "BACKGROUND"), None)
@@ -407,7 +427,8 @@ def set_dome(world, prim):
     if not np.allclose(color, 1.0):
         fail(f"{prim.GetPath()}: a tinted textured dome, which the script doesn't map")
     dome = UsdLux.DomeLight(prim)
-    if dome.GetTextureFormatAttr().Get() != "latlong":
+    # UsdLux's fallback, automatic, reads a lat-long file as lat-long, as orr does.
+    if dome.GetTextureFormatAttr().Get() not in ("automatic", "latlong"):
         fail(f"{prim.GetPath()}: texture:format {dome.GetTextureFormatAttr().Get()}, not latlong")
     file_attr = dome.GetTextureFileAttr()
     space = file_attr.GetColorSpace() or Usd.ColorSpaceAPI.ComputeColorSpaceName(file_attr, None)
@@ -447,9 +468,12 @@ class OrrImport(bpy.types.USDHook):
                 fail(f"{prim.GetPath()}: the importer made no {kind.__name__}")
             return found[0]
 
+        # Blender imports in meters, and the light and length mappings assume the scene is too.
+        if UsdGeom.GetStageMetersPerUnit(stage) != 1.0:
+            fail(f"{stage.GetRootLayer().identifier}: metersPerUnit isn't 1")
         built = {"materials": {}, "lights": {}, "world": None, "ids": ids}
         images = {}
-        defaults = open_pbr_defaults()
+        defaults = None
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
             if prim.IsInstanceProxy() and (
@@ -463,6 +487,7 @@ class OrrImport(bpy.types.USDHook):
                 # The importer makes only the materials something binds.
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
                 if materials:
+                    defaults = defaults or open_pbr_defaults()
                     built["materials"][path] = open_pbr_material(
                         materials[0], shader, defaults, images, scene_dir
                     )
