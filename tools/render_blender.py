@@ -48,10 +48,11 @@ bright samples, no glossy filter, caustics traced, no light threshold, path guid
 Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
 colors are linear Rec.709, which the script converts, and it converts 8-bit textures from the
 color space each states to float ones in the working space, with Blender's color configuration,
-as Cycles would round them to half floats; it takes 8-bit and float textures, and float domes. Each replica is linear, scene-referred radiance in
-nits, in linear Rec.2020, with Rec.2020 chromaticities and no other header attribute than
-render_karma.py's `EXR_ATTRIBUTES`: Blender's own record the time and the file's path. The
-sidecar records Blender's version and build hash, and the device's kind, not its name.
+as Cycles would round them to half floats; it takes 8-bit and float textures, and float domes.
+Each replica is linear, scene-referred radiance in nits, in linear Rec.2020, with Rec.2020
+chromaticities and no other header attribute than render_karma.py's `EXR_ATTRIBUTES`: Blender's
+own record the time and the file's path. The sidecar records Blender's version and build hash,
+and the device's kind, not its name.
 """
 
 import argparse
