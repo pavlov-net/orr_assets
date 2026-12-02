@@ -2,9 +2,10 @@
 the scenes tagged `quick`, and `build/playlists/complete.toml`, every scene. Run it with
 hython, as tools/render_karma.py, after rendering:
 
-    hython tools/write_playlists.py
+    hython tools/write_playlists.py [--renderer blender]
 
-and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`.
+and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. `--renderer blender`
+lists tools/render_blender.py's references, under `build/blender/`, in place of Karma's.
 
 A playlist lists each scene under its path below `scenes/` without `.usda`, with its stage and,
 once render_karma.py has rendered them, its Karma replicas and sidecar. Every path is relative
@@ -21,6 +22,7 @@ A layer under `scenes/` with no `orr` test data in its header isn't a scene and 
 tools/release.py picks the same scenes and writes them in the same format.
 """
 
+import argparse
 import json
 import os
 import sys
@@ -67,7 +69,7 @@ def strings(value):
         return []
 
 
-def entry(scene):
+def entry(scene, renderer="karma"):
     """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
     layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
     report it."""
@@ -82,7 +84,7 @@ def entry(scene):
     if not isinstance(header, dict):
         header = {"tags": ["quick"]}
     result = Entry(name, scene)
-    sidecar = reference_dir(scene) / "sidecar.json"
+    sidecar = reference_dir(scene, renderer) / "sidecar.json"
     if "karma" in header and sidecar.is_file():
         try:
             replicas = json.loads(sidecar.read_text(encoding="utf-8"))["replicas"]
@@ -93,10 +95,10 @@ def entry(scene):
     return strings(header.get("tags")), result
 
 
-def playlists():
-    """Each playlist's name and its entries."""
+def playlists(renderer="karma"):
+    """Each playlist's name and its entries, with `renderer`'s references."""
     scenes = sorted((REPO / "scenes").rglob("*.usda"))
-    entries = [e for e in map(entry, scenes) if e is not None]
+    entries = [e for e in (entry(s, renderer) for s in scenes) if e is not None]
     lists = {
         "quick": [e for tags, e in entries if "quick" in tags],
         "complete": [e for _, e in entries],
@@ -108,12 +110,15 @@ def playlists():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--renderer", choices=("karma", "blender"), default="karma")
+    args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
     def relative(path):
         return Path(os.path.relpath(path, OUT)).as_posix()
 
-    for name, entries in playlists().items():
+    for name, entries in playlists(args.renderer).items():
         (OUT / f"{name}.toml").write_text(
             "\n".join(e.toml(relative) for e in entries), encoding="utf-8"
         )
