@@ -531,6 +531,10 @@ def pack_exr(path, files):
     specs = []
     for image, name in zip(images, files.values()):
         spec = image.spec()
+        for attribute in [a.name for a in spec.extra_attribs if a.name not in EXR_ATTRIBUTES]:
+            spec.erase_attribute(attribute)
+        # An empty DateTime keeps OpenImageIO from stamping the time of this write.
+        spec.attribute("DateTime", "")
         spec.attribute("oiio:subimagename", name)
         specs.append(spec)
     tmp = path.with_suffix(".tmp.exr")

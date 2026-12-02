@@ -68,8 +68,12 @@ def command(r, scenes, stale, device):
 def run(r, scenes, stale, device, **kwargs):
     """Runs renderer `r`'s script over `scenes`."""
     cmd = command(r, scenes, stale, device)
+    env = dict(os.environ)
+    if r == "blender":
+        # Blender renders in its own color configuration, not one hython sets.
+        env.pop("OCIO", None)
     try:
-        return subprocess.run(cmd, check=False, **kwargs)
+        return subprocess.run(cmd, check=False, env=env, **kwargs)
     except FileNotFoundError:
         variable = "BLENDER" if r == "blender" else "HYTHON"
         fail(f"no {cmd[0]} to render with; put it on the path or set {variable}")

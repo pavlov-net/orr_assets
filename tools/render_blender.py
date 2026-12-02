@@ -232,13 +232,17 @@ def producer(usd_input):
 
 
 def ocio_config():
-    """Blender's color configuration: $OCIO's, or the one it ships."""
+    """The color configuration Blender ships, which references are made in. Blender's color
+    management follows $OCIO, so another config there fails: hython, for one, sets it to
+    Houdini's."""
     if ocio_config.config is None:
-        path = os.environ.get("OCIO") or bpy.utils.system_resource(
-            "DATAFILES", path="colormanagement/config.ocio"
-        )
+        path = bpy.utils.system_resource("DATAFILES", path="colormanagement/config.ocio")
         if not path or not Path(path).is_file():
             fail(f"no OCIO config at {path!r}")
+        if (other := os.environ.get("OCIO")) and not (
+            Path(other).is_file() and Path(other).samefile(path)
+        ):
+            fail(f"OCIO is {other!r}, not Blender's own config; unset it")
         ocio_config.config = ocio.Config.CreateFromFile(path)
     return ocio_config.config
 
