@@ -12,7 +12,7 @@
         }
     }
     defaultPrim = "World"
-    doc = """S11: colored blocks under a rect light, two of them behind windows: a 5 cm solid glass slab and two overlapping panes of 50% presence. Smooth thin-walled glass is in glass/thin_wall, against a closed form: Karma treats a thin wall as one surface, where OpenPBR makes it two."""
+    doc = """S11: windows before colored blocks: a smooth thin-walled pane, a frosted one, a 5 cm solid slab and two overlapping panes of 50% presence, under a rect light."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -121,6 +121,36 @@ def Xform "World" (
                 float inputs:base_diffuse_roughness = 0
                 float inputs:base_weight = 1
                 float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Ideal"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Ideal/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                float inputs:transmission_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Frosted"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Frosted/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                bool inputs:geometry_thin_walled = 1
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0.3
+                float inputs:transmission_weight = 1
                 token outputs:out
             }
         }
@@ -264,6 +294,34 @@ def Xform "World" (
             (1.149688, 0.001, -1.285332), (1.286496, 0.001, -0.9094554), (1.286496, 0.501, -0.9094554), (1.149688, 0.501, -1.285332),
             (1.286496, 0.001, -0.9094554), (1.850312, 0.001, -1.114668), (1.850312, 0.501, -1.114668), (1.286496, 0.501, -0.9094554),
             (1.149688, 0.001, -1.285332), (1.149688, 0.501, -1.285332), (1.713504, 0.501, -1.490545), (1.713504, 0.001, -1.490545)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Ideal" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-1.425, 0, 0), (-0.825, 0.8, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Ideal>
+        point3f[] points = [
+            (-1.425, 0, 0), (-0.825, 0, 0), (-0.825, 0.8, 0), (-1.425, 0.8, 0)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Frosted" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-0.675, 0, 0), (-0.075, 0.8, 0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Frosted>
+        point3f[] points = [
+            (-0.675, 0, 0), (-0.075, 0, 0), (-0.075, 0.8, 0), (-0.675, 0.8, 0)
         ]
         uniform token subdivisionScheme = "none"
     }
