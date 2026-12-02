@@ -268,18 +268,29 @@ def ocio_config():
 ocio_config.config = None
 
 
+def read_image(path, what):
+    """`path` read by OIIO with its channels as stored, or a failure naming `what`."""
+    config = oiio.ImageSpec()
+    config.attribute("oiio:UnassociatedAlpha", 1)  # OIIO would premultiply by straight alpha
+    buf = oiio.ImageBuf(str(path), 0, 0, config)
+    spec = buf.spec()  # opens the file
+    if buf.has_error:
+        fail(f"{what}: {buf.geterror()}")
+    return buf, spec
+
+
 def float_texture(path, space, what):
     """The texture as a 32-bit float image in the working space. Cycles keeps a texture it
     has to convert at the file's precision, or as half floats for 8-bit files, which moves
     albedos by up to 1e-3, so the script converts it in float with Blender's color
-    configuration. Alpha becomes 1, as an `image` node of type color3 drops it."""
+    configuration, and alpha becomes 1, as an `image` node of type color3 drops it. A raw
+    texture is loaded as stored, channels and alpha both."""
+    buf, spec = read_image(path, what)
     if space == "Non-Color":
         image = bpy.data.images.load(str(path), check_existing=False)  # data: no conversion
         image.colorspace_settings.name = space  # Blender takes an 8-bit file as sRGB
         image.alpha_mode = "CHANNEL_PACKED"  # Cycles would premultiply the channels by alpha
         return image
-    buf = oiio.ImageBuf(str(path))
-    spec = buf.spec()
     pixels = buf.get_pixels(oiio.FLOAT)
     if buf.has_error or pixels is None:
         fail(f"{what}: {buf.geterror()}")
@@ -298,6 +309,14 @@ def float_texture(path, space, what):
     image.colorspace_settings.name = WORKING_SPACE
     image.pixels.foreach_set(rgba.ravel())
     return image
+
+
+def stored_as(image):
+    """How Cycles holds `image`, for the render key: its color space, and whether its
+    channels are kept apart from alpha."""
+    if image.alpha_mode == "CHANNEL_PACKED":
+        return f"{image.colorspace_settings.name}, channel packed"
+    return image.colorspace_settings.name
 
 
 def image_node(tree, shader, images, scene_dir, data=False):
@@ -322,12 +341,8 @@ def image_node(tree, shader, images, scene_dir, data=False):
         fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
     # MaterialX reads a file's channels as they are and zero past them, so a color3 image of a
     # gray file is red, where Blender repeats the gray.
-    if not data:
-        buf = oiio.ImageBuf(str(path))
-        if buf.has_error:
-            fail(f"{file_attr.GetPath()}: {buf.geterror()}")
-        if buf.spec().nchannels < 3:
-            fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
+    if not data and read_image(path, file_attr.GetPath())[1].nchannels < 3:
+        fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
 
     def token(name, default, table):
         value = inputs[name].Get() if name in inputs else default
@@ -368,7 +383,7 @@ def image_node(tree, shader, images, scene_dir, data=False):
     return node, {
         "file": name,
         "color_space": TEXTURE_SPACES[space],
-        "stored_as": images[key].colorspace_settings.name,
+        "stored_as": stored_as(images[key]),
         "interpolation": filtering,
         "extension": u,
         "uv": uv,
@@ -500,7 +515,7 @@ def uv_texture_node(tree, shader, images, scene_dir):
     return node, {
         "file": name,
         "color_space": space,
-        "stored_as": images[key].colorspace_settings.name,
+        "stored_as": stored_as(images[key]),
         "interpolation": node.interpolation,
         "extension": u,
         "uv": uv,
@@ -683,7 +698,7 @@ def set_dome(world, prim):
     built["texture"] = {
         "file": path.name,
         "color_space": TEXTURE_SPACES[space],
-        "stored_as": image.colorspace_settings.name,
+        "stored_as": stored_as(image),
         "interpolation": textures[0].interpolation,
         "rotation": list(
             next(n for n in nodes if n.type == "MAPPING").inputs["Rotation"].default_value
