@@ -1,5 +1,5 @@
 ---
-name: scenes
+name: test-scene
 description: "Explains how to write and check an orr test scene: its test data, the stage, mesh, material and light conventions, and the subdivision and displacement rules that keep Blender's reference true to it. Use when adding or editing anything under scenes/tests/, or when a scene's reference disagrees with the scene."
 ---
 
