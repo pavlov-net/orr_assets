@@ -3,9 +3,9 @@ Karma's. Run it with Blender 5.4 or later, whose Cycles has an OpenPBR BSDF and 
 pxr, OpenImageIO, PyOpenColorIO and numpy:
 
     blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
-        scenes/calibration/sun.usda [more scenes ...]
+        scenes/tests/calibration/sun.usda [more scenes ...]
     blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
-        --stale scenes/calibration/*.usda
+        --stale scenes/tests/calibration/*.usda
 
 Scenes and their test data are render_karma.py's, and so are the checks, the replicas and their
 seeds: each scene's `render` settings (`spp`, `replicas`) say how much to render, and a furnace
@@ -62,7 +62,7 @@ hook:
   dices once for every instance, so a reference holds the surface and not a dice rate. It shades
   a face of a displaced polygonal mesh that doesn't displace by its vertices' normals, so the
   script shades such faces flat. The script checks none of what else Cycles would render
-  otherwise than orr: scenes follow the authoring rules in .claude/skills/scenes/SKILL.md;
+  otherwise than orr: scenes follow the authoring rules in .claude/skills/test-scene/SKILL.md;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`

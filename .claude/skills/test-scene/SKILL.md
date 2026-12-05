@@ -1,16 +1,15 @@
 ---
-name: scenes
-description: "Explains how to write and check an orr test scene: its test data, the stage, mesh, material and light conventions, and the subdivision and displacement rules that keep Blender's reference true to it. Use when adding or editing anything under scenes/, or when a scene's reference disagrees with the scene."
+name: test-scene
+description: "Explains how to write and check an orr test scene: its test data, the stage, mesh, material and light conventions, and the subdivision and displacement rules that keep Blender's reference true to it. Use when adding or editing anything under scenes/tests/, or when a scene's reference disagrees with the scene."
 ---
 
 # Test scenes
 
-A scene is a hand-written `scenes/<group>/<name>.usda` whose root layer carries test data. Each
-scene stands alone, and no script generates it. The layer's `doc`
-holds everything a reader needs to check it: what it tests, where its geometry, colors and
-values come from, and how each expected value is derived. Textures and other files it reads sit
-beside it and are named by relative paths. A `.usda` without test data isn't a scene but a layer
-that scenes use.
+A scene is a hand-written `scenes/tests/<group>/<name>.usda` whose root layer carries test data.
+Each scene stands alone, and no script generates it. The layer's `doc` holds everything a reader
+needs to check it: what it tests, where its geometry, colors and values come from, and how each
+expected value is derived. Textures and other files it reads sit beside it and are named by relative
+paths. A `.usda` without test data isn't a scene but a layer that scenes use.
 
 ## Test data
 
@@ -111,10 +110,10 @@ Displaced meshes:
 
 ## Checking a scene
 
-1. Lint it: `python tools/lint_scenes.py scenes/<group>/<name>.usda`. Its module doc lists what
-   it checks. It needs only pxr and numpy, and the render scripts run it too.
-2. Render it: `python tools/render.py scenes/<group>/<name>.usda`. Its module doc says what it
-   needs. It fails unless the replicas converge and every region holds its `expect`. A furnace
-   scene renders nothing, and a shot's moving frames skip the convergence check.
+1. Lint it: `python tools/lint_scenes.py scenes/tests/<group>/<name>.usda`. Its module doc lists
+   what it checks. It needs only pxr and numpy, and the render scripts run it too.
+2. Render it: `python tools/render.py scenes/tests/<group>/<name>.usda`. Its module doc says what it
+   needs. It fails unless the replicas converge and every region holds its `expect`. A furnace scene
+   renders nothing, and a shot's moving frames skip the convergence check.
 3. Look at the reference before trusting it. A shape that renders wrong, such as a cube that
    refracts like a lens, is the reference misreading the scene.
