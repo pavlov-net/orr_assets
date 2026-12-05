@@ -280,9 +280,11 @@ def check_motion(stage, header):
     is a PointInstancer's, and holds still through each still stretch of the shot: from frame 0
     and after each motion an event declares, up to the next motion."""
     shot = header["shot"]
+    # Every active prim, classes and overs too, which connections can reach.
+    everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
     sampled = [
         attr
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies())
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything)
         for attr in prim.GetAttributes()
         if attr.GetNumTimeSamples() > 0
     ]

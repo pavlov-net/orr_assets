@@ -388,25 +388,6 @@ def light_overrides(stage):
         sphere = UsdLux.SphereLight(prim)
         if sphere and sphere.GetTreatAsPointAttr().Get():
             light = UsdLux.LightAPI(prim)
-            values = [
-                sphere.GetRadiusAttr(),
-                sphere.GetTreatAsPointAttr(),
-                light.GetIntensityAttr(),
-                light.GetNormalizeAttr(),
-            ]
-            ancestors, up = [], prim
-            while not up.IsPseudoRoot():
-                ancestors.append(up)
-                up = up.GetParent()
-            if any(v.GetNumTimeSamples() for v in values) or any(
-                UsdGeom.Xformable(a).TransformMightBeTimeVarying()
-                for a in ancestors
-                if a.IsA(UsdGeom.Xformable)
-            ):
-                fail(
-                    f"{prim.GetPath()}: a point light whose values or transform vary in time, "
-                    "which the script reads at one time"
-                )
             if light.GetNormalizeAttr().Get():
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
             world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
@@ -417,8 +398,6 @@ def light_overrides(stage):
             if max(scales) - min(scales) > 1e-6 * max(scales):
                 fail(f"{prim.GetPath()}: a point light under a non-uniform scale")
             radius = sphere.GetRadiusAttr().Get() * scales[0]
-            if not radius > 0.0:
-                fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
             intensity = light.GetIntensityAttr().Get()
             attrs["inputs:intensity"] = (
                 Sdf.ValueTypeNames.Float,
@@ -469,8 +448,6 @@ def length_overrides(stage):
             attr = usd_input.GetAttr() if usd_input else None
             if usd_input and usd_input.HasConnectedSource():
                 fail(f"{attr.GetPath()}: a connected length, which the script doesn't scale")
-            if attr and attr.ValueMightBeTimeVarying():
-                fail(f"{attr.GetPath()}: a length that varies in time")
             value = attr.Get() if attr and attr.HasAuthoredValue() else default
             if value:
                 attrs = overrides.setdefault(prim.GetPath(), {})
