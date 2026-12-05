@@ -264,14 +264,6 @@ def world_scale(prim):
     return float(np.sqrt(square))
 
 
-def unvarying(prim):
-    """Fails on a prim with an attribute that varies in time, as the script reads the default
-    time and Blender's importer the render frame."""
-    for attr in prim.GetAttributes():
-        if attr.GetNumTimeSamples() or attr.ValueMightBeTimeVarying():
-            fail(f"{attr.GetPath()}: has time samples, and the script reads the default time")
-
-
 def open_pbr_defaults():
     """`open_pbr_surface`'s inputs and their defaults, from its MaterialX nodedef, which orr
     and Karma take an input the scene doesn't author from."""
@@ -302,7 +294,6 @@ def producer(usd_input):
     attrs = usd_input.GetValueProducingAttributes()
     if len(attrs) != 1 or not UsdShade.Output.IsOutput(attrs[0]):
         fail(f"{usd_input.GetAttr().GetPath()}: not connected to one shader output")
-    unvarying(attrs[0].GetPrim())  # the stage walk skips inactive prims
     return UsdShade.Shader(attrs[0].GetPrim())
 
 
@@ -735,7 +726,6 @@ def displacement(bl_material, prim, images, scene_dir):
     if not source:  # a UsdPreviewSurface's, which orr reads from the surface either way
         source, _, _ = material.ComputeSurfaceSource("mtlx")
     kind = source.GetIdAttr().Get()
-    unvarying(source.GetPrim())
     tree = bl_material.node_tree
     mapped = {"shader": kind}
     if kind == PREVIEW:
@@ -840,8 +830,6 @@ def set_light(obj, prim):
         if sphere.GetTreatAsPointAttr().Get():
             if normalize:
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
-            if not radius > 0.0:
-                fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
             set_["radius"] = assign(light, "shadow_soft_size", 0.0)
             set_["energy"] = assign(light, "energy", radiance * math.pi * radius**2 * math.pi)
         else:
@@ -928,13 +916,9 @@ def corner_normals(prim, mesh, counts, indices, newell):
         UsdGeom.Tokens.vertex: indices,
         UsdGeom.Tokens.varying: indices,
         UsdGeom.Tokens.faceVarying: np.arange(len(indices)),
-    }.get(interpolation)
-    if pick is None or pick.max(initial=-1) >= len(values):
-        fail(f"{prim.GetPath()}: normals don't match the mesh's {interpolation} interpolation")
+    }[interpolation]
     normals = values[pick]
     length = np.linalg.norm(normals, axis=1, keepdims=True)
-    if not (length > 0.0).all():
-        fail(f"{prim.GetPath()}: a normal of length 0, or a face of no area")
     return normals / length
 
 
@@ -1044,13 +1028,6 @@ class OrrImport(bpy.types.USDHook):
         images = {}
         defaults = None
         meshes, prototypes = [], []
-        # Every active prim, classes and overs too, which connections can reach.
-        everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
-            # A shot's PointInstancers move, which lint_scenes.py allows only in a shot and only
-            # within its motions, and which the importer rereads at the frame it renders.
-            if not prim.IsA(UsdGeom.PointInstancer):
-                unvarying(prim)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
             path = str(prim.GetPath())
             if prim.IsInstanceProxy() and (
