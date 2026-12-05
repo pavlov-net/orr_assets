@@ -1,7 +1,7 @@
 #usda 1.0
 (
     defaultPrim = "World"
-    doc = """orr's logo stage: a glass pyramid, a chrome sphere and a glass torus on a dark coated plinth rimmed with light, a thin-film crystal floating above, and a glowing arch behind, lit by a low sun. orr's usd-viewer example renders it under orr_atmosphere's sky; the logo adds height fog with `--fog 0.003,3`."""
+    doc = """Dusk plinth: a glass pyramid, a chrome sphere and a glass torus on a dark coated plinth rimmed with light, a thin-film crystal floating above, and a glowing arch behind, lit by a low sun. orr's usd-viewer example renders it under orr_atmosphere's sky; it reads best with height fog, `--fog 0.003,3`."""
     metersPerUnit = 1
     upAxis = "Y"
 )

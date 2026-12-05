@@ -11,6 +11,6 @@ orr pins with `tools/release.py`. A scene's reference comes from Blender Cycles
 (`tools/render_karma.py`), with the reason. orr reads only the renders its playlists list, so
 renderers can change without orr changing.
 
-Under `scenes/showcase/` are scenes made to show orr off rather than to test it, such as orr's logo
-`scenes/showcase/logo.usda`. They carry no test data, references or playlist entries, and the
-tools skip them. orr's `usd-viewer` example renders them.
+Under `scenes/showcase/` are scenes made to show orr off rather than to test it, such as
+`scenes/showcase/dusk_plinth.usda`. They carry no test data, references or playlist entries, and
+the tools skip them. orr's `usd-viewer` example renders them.
