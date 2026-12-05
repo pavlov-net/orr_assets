@@ -1,0 +1,178 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            int[] extent = [256, 256]
+            string id = "S20"
+            dictionary render = {
+                int replicas = 2
+                int spp = 16384
+            }
+            string[] tags = ["geometry"]
+        }
+    }
+    defaultPrim = "World"
+    doc = """S20: one 1 m tile at scales of 0.5, 1 and 2, 2 cm over a floor under a low sun, displaced by pillows.exr through MaterialX ND_displacement_float at a scale of 0.05. USD states no space for a displacement. This reference reads it in each tile's own space, as Cycles and Blender's importer do, so the tiles' bumps stand 0.025, 0.05 and 0.1 m tall; read as a world length, as Hydra Storm reads it, they would all stand 0.05 m.
+pillows.exr: see geometry/displacement_seams. The sun is calibration C01's, 25 degrees over the horizon."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.35
+        float horizontalAperture = 0.36
+        float verticalAperture = 0.36
+        matrix4d xformOp:transform = ( (1, -0, 0, 0), (0, 0.9056902, -0.4239401, 0), (-0, 0.4239401, 0.9056902, 0), (0, 2.4, 4.4, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.5, 0.5, 0.5)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Tile"
+        {
+            token outputs:mtlx:displacement.connect = </World/Looks/Tile/Displacement.outputs:out>
+            token outputs:mtlx:surface.connect = </World/Looks/Tile/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.6, 0.55, 0.45)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+
+            def NodeGraph "Heights"
+            {
+                float outputs:height.connect = </World/Looks/Tile/Heights/Image.outputs:out>
+
+                def Shader "Image"
+                {
+                    uniform token info:id = "ND_image_float"
+                    asset inputs:file = @pillows.exr@ (
+                        colorSpace = "raw"
+                    )
+                    string inputs:filtertype = "linear"
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    float outputs:out
+                }
+            }
+
+            def Shader "Displacement"
+            {
+                uniform token info:id = "ND_displacement_float"
+                float inputs:displacement.connect = </World/Looks/Tile/Heights.outputs:height>
+                float inputs:scale = 0.05
+                token outputs:out
+            }
+        }
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5
+        float inputs:intensity = 525.58246
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-25, -60, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.25
+        token inputs:texture:format = "latlong"
+    }
+
+    def Mesh "Ground" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-10, 0, -10), (10, 0, 10)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [(-10, 0, 10), (10, 0, 10), (10, 0, -10), (-10, 0, -10)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def Mesh "Half" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.5, 0, -0.5), (0.5, 0, 0.5)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Tile>
+        point3f[] points = [(-0.5, 0, 0.5), (0.5, 0, 0.5), (0.5, 0, -0.5), (-0.5, 0, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:scale = (0.5, 0.5, 0.5)
+        double3 xformOp:translate = (-1.55, 0.02, 0.6)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "One" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.5, 0, -0.5), (0.5, 0, 0.5)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Tile>
+        point3f[] points = [(-0.5, 0, 0.5), (0.5, 0, 0.5), (0.5, 0, -0.5), (-0.5, 0, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (-0.55, 0.02, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Two" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.5, 0, -0.5), (0.5, 0, 0.5)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Tile>
+        point3f[] points = [(-0.5, 0, 0.5), (0.5, 0, 0.5), (0.5, 0, -0.5), (-0.5, 0, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:scale = (2, 2, 2)
+        double3 xformOp:translate = (1, 0.02, -0.6)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
+

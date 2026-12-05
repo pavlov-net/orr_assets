@@ -18,7 +18,8 @@ A scene passes when:
 - each region sees one thing: the camera ray through every pixel center of its rect first hits
   the same mesh, or every one hits nothing. A region over a silhouette, or over the wrong
   object, fails where the silhouette crosses a pixel center. A scene with regions draws only
-  polygon meshes (subdivisionScheme "none"), and no PointInstancer.
+  polygon meshes (subdivisionScheme "none") whose materials don't displace them, and no
+  PointInstancer. Scenes without regions may hold subdivision surfaces and displacement.
 
 It prints each failing scene's first problem and exits 1 if any scene failed.
 tools/render_blender.py and tools/render_karma.py run these checks before they render anything.
@@ -357,6 +358,33 @@ def check_bindings(stage):
             )
 
 
+PREVIEW = "UsdPreviewSurface"
+# The MaterialX displacements, which move a point by their `displacement` input.
+DISPLACEMENTS = ("ND_displacement_float", "ND_displacement_vector3")
+
+
+def nonzero(usd_input):
+    """Whether a shader input is connected, or has a value other than 0."""
+    if not usd_input:
+        return False
+    attr = usd_input.GetAttr()
+    return usd_input.HasConnectedSource() or (attr.HasValue() and np.any(np.asarray(attr.Get())))
+
+
+def displaces(material):
+    """Whether a material displaces what it binds: its displacement output reads a MaterialX
+    displacement whose `displacement` isn't 0, or another shader, or a `UsdPreviewSurface` (its
+    own surface, which orr reads either way) has a `displacement` other than 0."""
+    source, _, _ = material.ComputeDisplacementSource("mtlx")
+    surface, _, _ = material.ComputeSurfaceSource("mtlx")
+    previews = [s for s in (source, surface) if s and s.GetIdAttr().Get() == PREVIEW]
+    if any(nonzero(s.GetInput("displacement")) for s in previews):
+        return True
+    if not source or source.GetIdAttr().Get() == PREVIEW:
+        return False
+    return source.GetIdAttr().Get() not in DISPLACEMENTS or nonzero(source.GetInput("displacement"))
+
+
 # Triangles in a run of a mesh's faces, which are mostly near each other, share a bounding box.
 CLUSTER = 32
 
@@ -392,6 +420,13 @@ def triangles(stage):
                 f"{prim.GetPath()}: a subdivision surface, where the region check "
                 'sees only flat faces; author subdivisionScheme = "none"'
             )
+        for bindable in [prim, *UsdShade.MaterialBindingAPI(prim).GetMaterialBindSubsets()]:
+            material, _ = UsdShade.MaterialBindingAPI(bindable).ComputeBoundMaterial()
+            if material and displaces(material):
+                raise SceneError(
+                    f"{bindable.GetPath()}: binds {material.GetPath()}, which displaces it, "
+                    "where the region check sees only flat faces"
+                )
         holes = set(mesh.GetHoleIndicesAttr().Get() or [])
         points = np.array(mesh.GetPointsAttr().Get() or [], dtype=np.float64).reshape(-1, 3)
         counts = list(mesh.GetFaceVertexCountsAttr().Get() or [])

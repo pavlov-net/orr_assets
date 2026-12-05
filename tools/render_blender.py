@@ -40,11 +40,29 @@ hook:
   reads its file's first channel into a scalar input. A `UsdPreviewSurface` becomes the
   OpenPBR BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`,
   `roughness`, `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above
-  0, from a value or a `UsdUVTexture` channel;
+  0, from a value or a `UsdUVTexture` channel's `scale * t + bias`;
 - meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
   orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
-  script shades those flat. A cube of 8 shared points would otherwise refract like a lens. It
-  fails on another scheme, whose limit surface it doesn't build;
+  script shades those flat. A cube of 8 shared points would otherwise refract like a lens. A
+  `catmullClark` mesh is a subdivision surface: the importer reads it into a Subdivision Surface
+  modifier, which Cycles evaluates on its limit surface with limit normals, as UsdGeom has it.
+  The importer stores a crease's sharpness s as the crease sqrt(s / 10), which Cycles reads back
+  as 10 times that, not s, so only infinitely sharp (10) creases and corners come through;
+- displacement: the importer reads no MaterialX, so the script gives a material Cycles' true
+  displacement from its `ND_displacement_float` or `ND_displacement_vector3` (`displacement` a
+  value, or an `image_float` or `image_vector3` read as data, times `scale`), or from its
+  `UsdPreviewSurface`'s `displacement`, a value or a `UsdUVTexture` channel's `scale * t +
+  bias`. Each is a length in the mesh's space, as Cycles and Karma read it; USD states no space.
+  A height moves a point along the normal orr moves it along. Cycles drops a diced mesh's
+  authored normals, so the script hands a polygonal mesh's normals, as orr reads them, to the
+  shader in NORMAL_ATTRIBUTE; a subdivision surface moves along its limit normal. A vector is in
+  Cycles' tangent frame of the mesh's default uv set, which is the texture's: (dPdu, dPdv, N).
+  Cycles dices each displaced mesh and subdivision surface into quads of DICING_PIXELS pixels
+  on a side, or of DICING_LENGTH in its own space for a PointInstancer's prototype, which it
+  dices once for every instance, so a reference holds the surface and not a dice rate. It shades
+  a face of a displaced polygonal mesh that doesn't displace by its vertices' normals, so the
+  script shades such faces flat. The script checks none of what else Cycles would render
+  otherwise than orr: scenes follow the authoring rules in .claude/skills/scenes/SKILL.md;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -59,7 +77,8 @@ hook:
 The settings make Cycles render what orr's reference mode does, with nothing that biases it: a
 fixed number of samples in every pixel and no adaptive sampling, no denoising, no clamping of
 bright samples, no glossy filter, caustics traced, no light threshold, path guiding off, a
-1-pixel box pixel filter, and 64 bounces of each kind.
+1-pixel box pixel filter, 64 bounces of each kind, and dicing (above) at its finest off
+screen too.
 
 Cycles renders in linear Rec.2020, orr's working space, the file's working space. The scenes'
 colors are linear Rec.709, which the script converts, and it converts each texture but a raw
@@ -88,7 +107,14 @@ from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lint_scenes import AUTHORED_SPACE, SceneError, lint, moving, shot_state
+from lint_scenes import (
+    AUTHORED_SPACE,
+    SceneError,
+    displaces,
+    lint,
+    moving,
+    shot_state,
+)
 from render_karma import (
     BT2087,
     CRITERIA,
@@ -116,6 +142,15 @@ PREVIEW = "UsdPreviewSurface"
 UV_TEXTURE = "UsdUVTexture"
 PRIMVAR_UV = "UsdPrimvarReader_float2"
 UV = "ND_geompropvalue_vector2"
+DISPLACE_FLOAT = "ND_displacement_float"
+DISPLACE_VECTOR = "ND_displacement_vector3"
+# The mesh attribute that holds a polygonal mesh's normals, as orr reads them, at its corners.
+NORMAL_ATTRIBUTE = "orr_displacement_normal"
+# How finely Cycles dices a displaced mesh or a subdivision surface: quads this many pixels on a
+# side, or for a PointInstancer's prototype, which Cycles dices once in its own space for every
+# instance, this long in the mesh's space, which is under a pixel wherever a scene puts one.
+DICING_PIXELS = 0.25
+DICING_LENGTH = 0.002
 DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
 # MaterialX's texture color spaces, as Blender's OCIO config names them.
 TEXTURE_SPACES = {
@@ -139,7 +174,7 @@ WRAP_MODES = {"clamp": "EXTEND", "repeat": "REPEAT", "mirror": "MIRROR", "black"
 # converting the file to the working space would mix them.
 SOURCE_SPACES = {"raw": "Non-Color"}
 # UsdUVTexture's inputs and outputs the script maps; any other authored input fails.
-UV_TEXTURE_INPUTS = {"file", "sourceColorSpace", "st", "wrapS", "wrapT"}
+UV_TEXTURE_INPUTS = {"bias", "file", "scale", "sourceColorSpace", "st", "wrapS", "wrapT"}
 UV_TEXTURE_OUTPUTS = {"r": "Red", "g": "Green", "b": "Blue"}
 # UsdPreviewSurface's inputs the script maps, and the `open_pbr_surface` input each sets, as
 # orr's cook maps them (orr_cook's shading.rs); any other authored input fails.
@@ -183,6 +218,11 @@ SETTINGS = {
     "transmission_bounces": DEPTH,
     "volume_bounces": DEPTH,
     "transparent_max_bounces": DEPTH,
+    # Dicing (DICING_PIXELS), at the pixel size a mesh's modifier sets, as deep as it needs, and
+    # as fine off screen as on it.
+    "dicing_rate": 1.0,
+    "max_subdivisions": 16,
+    "offscreen_dicing_scale": 1.0,
 }
 
 
@@ -517,6 +557,11 @@ def uv_texture_node(tree, shader, images, scene_dir):
     if source.GetIdAttr().Get() != PRIMVAR_UV or set(names) != {"varname"}:
         fail(f"{source.GetPath()}: not a {PRIMVAR_UV} with only a varname")
     uv = names["varname"].Get()
+    # UsdUVTexture's fallbacks: each output is its channel as stored.
+    scale, bias = (
+        [float(v) for v in inputs[n].Get()] if n in inputs else [k] * 4
+        for n, k in (("scale", 1.0), ("bias", 0.0))
+    )
     key = (str(path), space)
     if key not in images:
         images[key] = float_texture(path, space, file_attr.GetPath())
@@ -538,7 +583,27 @@ def uv_texture_node(tree, shader, images, scene_dir):
         "interpolation": node.interpolation,
         "extension": u,
         "uv": uv,
+        "scale": scale,
+        "bias": bias,
     }
+
+
+def uv_texture_channel(tree, usd_input, images, scene_dir):
+    """The socket of a `UsdPreviewSurface` scalar input connected to a `UsdUVTexture`'s output
+    r, g or b: `scale * t + bias` of its file's channel, as UsdUVTexture defines its outputs; and
+    what it maps."""
+    source = producer(usd_input)
+    out = usd_input.GetValueProducingAttributes()[0].GetBaseName()
+    if source.GetIdAttr().Get() != UV_TEXTURE or out not in UV_TEXTURE_OUTPUTS:
+        fail(f"{usd_input.GetAttr().GetPath()}: not a channel r, g or b of a {UV_TEXTURE}")
+    node, texture = uv_texture_node(tree, source, images, scene_dir)
+    value = channel(tree, node.outputs["Color"], UV_TEXTURE_OUTPUTS[out])
+    c = "rgb".index(out)
+    if texture["scale"][c] != 1.0 or texture["bias"][c] != 0.0:
+        value = math_node(
+            tree, "MULTIPLY_ADD", value, texture["scale"][c], texture["bias"][c], vector=False
+        )
+    return value, {"texture": texture, "channel": out}
 
 
 def preview_material(bl_material, shader, defaults, images, scene_dir):
@@ -552,6 +617,7 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
     workflow = authored.pop("useSpecularWorkflow", None)
     if workflow is not None and workflow.Get():
         fail(f"{workflow.GetAttr().GetPath()}: the specular workflow, which the script skips")
+    authored.pop("displacement", None)  # displacement() maps it
     opacity = authored.pop("opacity", None)
     threshold = authored.pop("opacityThreshold", None)
     extra = set(authored) - set(PREVIEW_INPUTS)
@@ -593,15 +659,7 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
         fail(f"{opacity.GetAttr().GetPath()}: opacity without a threshold, which the script skips")
     socket = bsdf.inputs["Geometry Opacity"]
     if opacity.HasConnectedSource():
-        source = producer(opacity)
-        if source.GetIdAttr().Get() != UV_TEXTURE:
-            fail(f"{opacity.GetAttr().GetPath()}: connected to {source.GetIdAttr().Get()}")
-        out = opacity.GetValueProducingAttributes()[0].GetBaseName()
-        if out not in UV_TEXTURE_OUTPUTS:
-            fail(f"{opacity.GetAttr().GetPath()}: reads output {out}, which the script skips")
-        node, texture = uv_texture_node(tree, source, images, scene_dir)
-        value = channel(tree, node.outputs["Color"], UV_TEXTURE_OUTPUTS[out])
-        mapped["opacity"] = {"texture": texture, "channel": out}
+        value, mapped["opacity"] = uv_texture_channel(tree, opacity, images, scene_dir)
     else:
         constant = tree.nodes.new("ShaderNodeValue")
         constant.outputs[0].default_value = opacity.Get()
@@ -618,6 +676,116 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
     tree.links.new(below.outputs[0], present.inputs[1])
     tree.links.new(present.outputs[0], socket)
     mapped["opacity_threshold"] = cutoff
+    return mapped
+
+
+def math_node(tree, operation, *inputs, vector=True):
+    """The output of a Vector Math node, or a Math node, doing `operation` on `inputs`, each a
+    socket or a value. A vector SCALE takes a vector and the scale."""
+    node = tree.nodes.new("ShaderNodeVectorMath" if vector else "ShaderNodeMath")
+    node.operation = operation
+    slots = (
+        [node.inputs[0], node.inputs["Scale"]] if vector and operation == "SCALE" else node.inputs
+    )
+    for slot, value in zip(slots, inputs, strict=False):
+        if isinstance(value, bpy.types.NodeSocket):
+            tree.links.new(value, slot)
+        else:
+            slot.default_value = value
+    return node.outputs[
+        "Value" if not vector or operation in ("DOT_PRODUCT", "LENGTH") else "Vector"
+    ]
+
+
+def object_vector(tree, socket, kind):
+    """`socket`, a world space vector or normal (`kind` VECTOR or NORMAL), in the object's space."""
+    node = tree.nodes.new("ShaderNodeVectorTransform")
+    node.vector_type = kind
+    node.convert_from = "WORLD"
+    node.convert_to = "OBJECT"
+    tree.links.new(socket, node.inputs["Vector"])
+    return node.outputs["Vector"]
+
+
+def displacement_normal(tree):
+    """The unit normal a point displaces along, in the object's space: a polygonal mesh's normal
+    as orr reads it, which set_mesh writes in NORMAL_ATTRIBUTE, or for a mesh without one, a
+    subdivision surface, the limit normal Cycles dices it with."""
+    attribute = tree.nodes.new("ShaderNodeAttribute")
+    attribute.attribute_type = "GEOMETRY"
+    attribute.attribute_name = NORMAL_ATTRIBUTE
+    read = attribute.outputs["Vector"]
+    limit = object_vector(tree, tree.nodes.new("ShaderNodeNewGeometry").outputs["Normal"], "NORMAL")
+    # The attribute reads 0 on a mesh without it; a normal is longer than 0.5 anywhere.
+    has = math_node(tree, "GREATER_THAN", math_node(tree, "LENGTH", read), 0.5, vector=False)
+    lacks = math_node(tree, "SUBTRACT", 1.0, has, vector=False)
+    both = math_node(
+        tree, "ADD", math_node(tree, "SCALE", read, has), math_node(tree, "SCALE", limit, lacks)
+    )
+    return math_node(tree, "NORMALIZE", both)
+
+
+def displacement(bl_material, prim, images, scene_dir):
+    """Gives `bl_material` the material's displacement, as the module's doc says, and returns
+    what it set; None where the material doesn't displace."""
+    material = UsdShade.Material(prim)
+    if not displaces(material):
+        return None
+    source, _, _ = material.ComputeDisplacementSource("mtlx")
+    if not source:  # a UsdPreviewSurface's, which orr reads from the surface either way
+        source, _, _ = material.ComputeSurfaceSource("mtlx")
+    kind = source.GetIdAttr().Get()
+    unvarying(source.GetPrim())
+    tree = bl_material.node_tree
+    mapped = {"shader": kind}
+    if kind == PREVIEW:
+        scale, usd_input = 1.0, source.GetInput("displacement")
+    elif kind in (DISPLACE_FLOAT, DISPLACE_VECTOR):
+        inputs = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
+        if extra := set(inputs) - {"displacement", "scale"}:
+            fail(f"{source.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+        # The nodedef's default scale, 1.
+        scale = mapped["scale"] = float(inputs["scale"].Get()) if "scale" in inputs else 1.0
+        usd_input = inputs["displacement"]
+    else:
+        fail(f"{source.GetPath()}: a displacement of {kind}, which the script doesn't map")
+    vector = kind == DISPLACE_VECTOR
+    # The displacement before its scale: a value, a UsdUVTexture channel or an image's channels.
+    if not usd_input.HasConnectedSource():
+        values = mapped["displacement"] = [float(v) for v in np.atleast_1d(usd_input.Get())]
+    elif kind == PREVIEW:
+        value, record = uv_texture_channel(tree, usd_input, images, scene_dir)
+        mapped.update(record)
+        values = [value]
+    else:
+        texture = producer(usd_input)
+        node, mapped["texture"] = image_node(tree, texture, images, scene_dir, data=True)
+        names = ("Red", "Green", "Blue") if vector else ("Red",)
+        values = [channel(tree, node.outputs["Color"], c) for c in names]
+    move = tree.nodes.new("ShaderNodeVectorDisplacement")
+    move.inputs["Midlevel"].default_value = 0.0
+    if vector:
+        # MaterialX's (dPdu, dPdv, N) is Cycles' tangent space's (x, z, y).
+        move.space = "TANGENT"
+        move.inputs["Scale"].default_value = scale
+        offset = tree.nodes.new("ShaderNodeCombineXYZ")
+        for value, axis in zip(values, ("X", "Z", "Y"), strict=True):
+            if isinstance(value, bpy.types.NodeSocket):
+                tree.links.new(value, offset.inputs[axis])
+            else:
+                offset.inputs[axis].default_value = value
+        offset = offset.outputs["Vector"]
+    else:
+        # Along the normal orr moves the point along, in the object's space.
+        move.space = "OBJECT"
+        move.inputs["Scale"].default_value = 1.0
+        height = math_node(tree, "MULTIPLY", values[0], scale, vector=False)
+        offset = math_node(tree, "SCALE", displacement_normal(tree), height)
+    tree.links.new(offset, move.inputs["Vector"])
+    out = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
+    tree.links.new(move.outputs["Displacement"], out.inputs["Displacement"])
+    mapped["method"] = assign(bl_material, "displacement_method", "DISPLACEMENT")
+    mapped["space"] = move.space
     return mapped
 
 
@@ -734,24 +902,117 @@ def drawn(prim):
     return not hidden and gprim.ComputePurpose() not in (UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide)
 
 
-def set_mesh(prim, imported):
+def face_normals(counts, indices, points):
+    """Each face's Newell normal, the normal of the plane its points come closest to, twice its
+    area long."""
+    ring = points[indices]
+    following = np.arange(len(indices)) + 1
+    following[np.cumsum(counts) - 1] -= counts  # each corner's next, around its face
+    return np.add.reduceat(np.cross(ring, ring[following]), np.cumsum(counts) - counts)
+
+
+def corner_normals(prim, mesh, counts, indices, newell):
+    """The polygonal mesh's normal at each corner, as orr reads it: its authored normals, else
+    its faces' (`newell`), each of unit length."""
+    primvar = UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals")
+    if primvar.HasAuthoredValue():
+        values, interpolation = primvar.ComputeFlattened(), primvar.GetInterpolation()
+    elif mesh.GetNormalsAttr().HasAuthoredValue():
+        values, interpolation = mesh.GetNormalsAttr().Get(), mesh.GetNormalsInterpolation()
+    else:
+        values, interpolation = newell, UsdGeom.Tokens.uniform
+    values = np.asarray(values, dtype=np.float64).reshape(-1, 3)
+    pick = {
+        UsdGeom.Tokens.constant: np.zeros(len(indices), dtype=np.int64),
+        UsdGeom.Tokens.uniform: np.repeat(np.arange(len(counts)), counts),
+        UsdGeom.Tokens.vertex: indices,
+        UsdGeom.Tokens.varying: indices,
+        UsdGeom.Tokens.faceVarying: np.arange(len(indices)),
+    }.get(interpolation)
+    if pick is None or pick.max(initial=-1) >= len(values):
+        fail(f"{prim.GetPath()}: normals don't match the mesh's {interpolation} interpolation")
+    normals = values[pick]
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    if not (length > 0.0).all():
+        fail(f"{prim.GetPath()}: a normal of length 0, or a face of no area")
+    return normals / length
+
+
+def displaced_polygons(prim, obj, mesh):
+    """Writes the polygonal mesh's normals, as orr reads them, into NORMAL_ATTRIBUTE, which its
+    displacement moves along."""
+    counts = np.array(mesh.GetFaceVertexCountsAttr().Get(), dtype=np.int64)
+    indices = np.array(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64)
+    points = np.array(mesh.GetPointsAttr().Get(), dtype=np.float64).reshape(-1, 3)
+    newell = face_normals(counts, indices, points)
+    normals = corner_normals(prim, mesh, counts, indices, newell)
+    attribute = obj.data.attributes.new(NORMAL_ATTRIBUTE, "FLOAT_VECTOR", "CORNER")
+    attribute.data.foreach_set("vector", normals.astype(np.float32).ravel())
+
+
+def set_mesh(prim, imported, displacements, prototypes):
     """Shades a polygonal mesh without authored normals by its face normals, as orr and Hydra
-    Storm do, where Blender's importer shades every face smooth; the mesh's record. `imported`
-    finds the object the importer made of a prim."""
+    Storm do, where Blender's importer shades every face smooth, and has Cycles dice a
+    subdivision surface or a displaced mesh; see the module's doc. `displacements` holds each
+    material binding's faces (None for the mesh's own) and its displacement record, None where it
+    doesn't displace. `prototypes` are the paths of PointInstancers' prototypes. Returns the
+    mesh's record. `imported` finds the object the importer made of a prim."""
     mesh = UsdGeom.Mesh(prim)
+    counts = np.array(mesh.GetFaceVertexCountsAttr().Get(), dtype=np.int64)
+    # Which faces displace, and the records of those that do.
+    displacing = np.zeros(len(counts), dtype=bool)
+    for faces, record in displacements:
+        displacing[slice(None) if faces is None else np.asarray(faces, dtype=np.int64)] = bool(
+            record
+        )
+    displaced = bool(displacing.any())
     scheme = mesh.GetSubdivisionSchemeAttr().Get()
-    if scheme not in (UsdGeom.Tokens.none, UsdGeom.Tokens.bilinear):
-        fail(f"{prim.GetPath()}: subdivisionScheme {scheme}, a limit surface the script can't map")
+    polygonal = scheme in (UsdGeom.Tokens.none, UsdGeom.Tokens.bilinear)
+    if not polygonal and scheme != UsdGeom.Tokens.catmullClark:
+        fail(f"{prim.GetPath()}: subdivisionScheme {scheme}, which the script doesn't map")
     authored = mesh.GetNormalsAttr().HasAuthoredValue()
     authored |= UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals").HasAuthoredValue()
-    if not authored:
-        if prim.IsInstanceProxy():
-            fail(f"{prim.GetPath()}: no normals, in an instance the script can't shade")
-        obj = imported(prim, bpy.types.Object)
-        if obj.type != "MESH":
-            fail(f"{prim.GetPath()}: imported as {obj.type}")
-        obj.data.shade_flat()
-    return {"normals": "authored" if authored else "faces"}
+    record = {"scheme": str(scheme)}
+    if polygonal:
+        record["normals"] = "authored" if authored else "faces"
+        if not displaced and authored and scheme == UsdGeom.Tokens.none:
+            return record
+    if prim.IsInstanceProxy():
+        fail(f"{prim.GetPath()}: a mesh in an instance, which the script can't set")
+    obj = imported(prim, bpy.types.Object)
+    if obj.type != "MESH":
+        fail(f"{prim.GetPath()}: imported as {obj.type}")
+    # The importer's modifier, on a bilinear or catmullClark mesh.
+    found = [m for m in obj.modifiers if m.type == "SUBSURF"]
+    if polygonal and not displaced:
+        # orr reads a bilinear mesh as polygons, as Hydra Storm draws it.
+        for m in found:
+            obj.modifiers.remove(m)
+        if not authored:
+            obj.data.shade_flat()
+        return record
+    modifier = found[0] if found else obj.modifiers.new("Dicing", "SUBSURF")
+    if polygonal:
+        displaced_polygons(prim, obj, mesh)
+        assign(modifier, "subdivision_type", "SIMPLE")
+    else:
+        record["boundary"] = modifier.boundary_smooth
+        record["uv_smooth"] = modifier.uv_smooth
+        record["use_creases"] = modifier.use_creases
+    # Cycles shades a diced surface by the normals it dices with, and a displaced one by the
+    # displaced surface's; a polygonal face that doesn't displace, by its plane.
+    obj.data.shade_smooth()
+    if polygonal and not displacing.all():
+        obj.data.polygons.foreach_set("use_smooth", displacing)
+        record["flat_faces"] = int((~displacing).sum())
+    assign(modifier, "use_adaptive_subdivision", True)
+    if any(prim.GetPath().HasPrefix(p) for p in prototypes):
+        assign(modifier, "adaptive_space", "OBJECT")
+        record["dicing_length"] = assign(modifier, "adaptive_object_edge_length", DICING_LENGTH)
+    else:
+        assign(modifier, "adaptive_space", "PIXEL")
+        record["dicing_pixels"] = assign(modifier, "adaptive_pixel_size", DICING_PIXELS)
+    return record
 
 
 class OrrImport(bpy.types.USDHook):
@@ -782,6 +1043,7 @@ class OrrImport(bpy.types.USDHook):
         built = {"materials": {}, "lights": {}, "meshes": {}, "world": None, "ids": ids}
         images = {}
         defaults = None
+        meshes, prototypes = [], []
         # Every active prim, classes and overs too, which connections can reach.
         everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
@@ -809,6 +1071,9 @@ class OrrImport(bpy.types.USDHook):
                     built["materials"][path] = make(
                         materials[0], shader, defaults, images, scene_dir
                     )
+                    built["materials"][path]["displacement"] = displacement(
+                        materials[0], prim, images, scene_dir
+                    )
             elif prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DomeLight_1):
                 if built["world"] is not None:
                     fail(f"{path}: a second dome")
@@ -816,7 +1081,24 @@ class OrrImport(bpy.types.USDHook):
             elif prim.HasAPI(UsdLux.LightAPI):
                 built["lights"][path] = set_light(imported(prim, bpy.types.Object), prim)
             elif prim.IsA(UsdGeom.Mesh) and drawn(prim):
-                built["meshes"][path] = set_mesh(prim, imported)
+                meshes.append(prim)
+            elif prim.IsA(UsdGeom.PointInstancer):
+                # Its prototypes, which may be anywhere on the stage.
+                prototypes += UsdGeom.PointInstancer(prim).GetPrototypesRel().GetForwardedTargets()
+        # Then the meshes, which dice if a material they bind displaces.
+        for prim in meshes:
+            subsets = UsdShade.MaterialBindingAPI(prim).GetMaterialBindSubsets()
+            # Each binding's faces, None for the mesh's own, and its displacement record.
+            displacements = []
+            for bindable in [prim, *subsets]:
+                material, _ = UsdShade.MaterialBindingAPI(bindable).ComputeBoundMaterial()
+                path = str(material.GetPath()) if material else None
+                faces = None if bindable == prim else bindable.GetIndicesAttr().Get() or []
+                record = built["materials"].get(path, {}).get("displacement")
+                displacements.append((faces, record))
+            built["meshes"][str(prim.GetPath())] = set_mesh(
+                prim, imported, displacements, prototypes
+            )
         OrrImport.built = built
         return True
 
@@ -868,7 +1150,7 @@ def build(path, cameras, extent, spp, device):
     background.inputs["Strength"].default_value = 0.0
 
     OrrImport.built = None
-    result = bpy.ops.wm.usd_import(filepath=str(path))
+    result = bpy.ops.wm.usd_import(filepath=str(path), import_subdivision=True)
     built = OrrImport.built
     if result != {"FINISHED"} or built is None:
         fail(f"{path}: import {result}")
