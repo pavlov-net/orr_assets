@@ -2,9 +2,9 @@
 Cycles, through tools/render_blender.py, except where RENDERERS below names another. Run it
 with any Python that has pxr and numpy, such as hython:
 
-    hython tools/render.py                       # every scene under scenes/
+    hython tools/render.py                       # every scene under scenes/tests/
     hython tools/render.py --stale               # list what needs rendering, render nothing
-    hython tools/render.py --device CUDA scenes/glass/*.usda
+    hython tools/render.py --device CUDA scenes/tests/glass/*.usda
 
 It runs each renderer's script over that renderer's scenes: Blender from `BLENDER`, or
 `blender` on the path, and hython from `HYTHON`, or `hython` on the path. A renderer whose
@@ -20,11 +20,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lint_scenes import REPO, is_scene
+from lint_scenes import SCENES, is_scene
 
 DEFAULT = "blender"
 TOOLS = Path(__file__).resolve().parent
-# Scenes another renderer makes the reference of, by their name below scenes/, each with why.
+# Scenes another renderer makes the reference of, by their name below scenes/tests/, each with why.
 RENDERERS = {
     "glass/nested": "karma",  # Cycles has no dielectric priority, so takes each IOR against air.
 }
@@ -35,11 +35,11 @@ def fail(msg):
 
 
 def name(scene):
-    """The scene's name, its path below `scenes/` without `.usda`, as playlists list it."""
+    """The scene's name, its path below `scenes/tests/` without `.usda`, as playlists list it."""
     try:
-        return Path(scene).resolve().relative_to(REPO / "scenes").with_suffix("").as_posix()
+        return Path(scene).resolve().relative_to(SCENES).with_suffix("").as_posix()
     except ValueError:
-        fail(f"{scene} isn't under {REPO / 'scenes'}")
+        fail(f"{scene} isn't under {SCENES}")
 
 
 def renderer(scene):
@@ -53,7 +53,7 @@ def check_renderers():
     for scene, r in RENDERERS.items():
         if r not in ("blender", "karma"):
             fail(f"RENDERERS gives {scene} renderer {r!r}, which has no script")
-        if not (REPO / "scenes" / f"{scene}.usda").is_file():
+        if not (SCENES / f"{scene}.usda").is_file():
             fail(f"RENDERERS names {scene}, which isn't a scene")
 
 
@@ -117,7 +117,7 @@ def main():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     args = parser.parse_args(argv)
     check_renderers()
-    scenes = args.scenes or [p for p in sorted((REPO / "scenes").rglob("*.usda")) if is_scene(p)]
+    scenes = args.scenes or [p for p in sorted(SCENES.rglob("*.usda")) if is_scene(p)]
     old = stale(scenes, args.device)
     for r, group in old.items():
         for scene in group:

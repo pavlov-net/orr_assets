@@ -3,9 +3,9 @@ Karma's. Run it with Blender 5.4 or later, whose Cycles has an OpenPBR BSDF and 
 pxr, OpenImageIO, PyOpenColorIO and numpy:
 
     blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
-        scenes/calibration/sun.usda [more scenes ...]
+        scenes/tests/calibration/sun.usda [more scenes ...]
     blender -b --factory-startup --python-exit-code 1 --python tools/render_blender.py -- \\
-        --stale scenes/calibration/*.usda
+        --stale scenes/tests/calibration/*.usda
 
 Scenes and their test data are render_karma.py's, and so are the checks, the replicas and their
 seeds: each scene's `render` settings (`spp`, `replicas`) say how much to render, and a furnace
