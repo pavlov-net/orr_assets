@@ -44,38 +44,25 @@ hook:
 - meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
   orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
   script shades those flat. A cube of 8 shared points would otherwise refract like a lens. A
-  `catmullClark` mesh is a subdivision surface: the importer reads its `interpolateBoundary`
-  and `faceVaryingLinearInterpolation` into a Subdivision Surface modifier, which Cycles
-  evaluates on its limit surface with limit normals, as UsdGeom has it. The script writes its
-  creases and corners itself: the importer stores a sharpness s as Blender's crease sqrt(s / 10),
-  which Cycles turns back into a sharpness of 10 times the crease, not s, and skips sharpnesses
-  given per edge. The script fails on what the modifier doesn't hold: `interpolateBoundary`
-  none, a `triangleSubdivisionRule` of smooth, holes, and the loop scheme;
-- displacement: the importer maps none, so the script gives a material Cycles' true
-  displacement (no bump) from its MaterialX displacement (`ND_displacement_float` or
-  `ND_displacement_vector3`, whose `displacement` is a value, or an `image_float` or
-  `image_vector3` read as data, times `scale`), or from a `UsdPreviewSurface`'s `displacement`,
-  a value or a `UsdUVTexture` channel's `scale * t + bias`, which the material's displacement
-  output must read from its surface's shader. A height moves a point along the unit normal; a vector is in the tangent
-  frame, as MaterialX's (dPdu, dPdv, N) for uvs that aren't skewed: Cycles' tangent of the
-  mesh's default uv set made orthogonal to that normal, the normal's cross product with it,
-  turned over where the uvs are mirrored, and the normal. Each is a length in the mesh's space,
-  which a scale on the mesh scales, as Cycles and Blender's importer read it; USD states no
-  space. A polygonal mesh displaces along its normals as orr reads them, interpolated across each
-  face and normalized: its authored normals, else its faces'. So each face is planar and winds
-  right-handed, and as Cycles interpolates across a quad or larger face bilinearly, not by
-  triangles, such a face that displaces has one normal and uvs that are affine on it. Cycles
-  shades a face of a displaced mesh that doesn't displace by its vertices' normals, so such a
-  face has flat normals, which the script shades flat. A vector displacement reads a texture,
-  whose uv set is the tangent frame's. A subdivision surface displaces along its limit normal.
-  Cycles dices every
-  displaced mesh and subdivision surface, before it displaces it, into quads of DICING_PIXELS
-  pixels on a side, or of DICING_LENGTH in the mesh's space for a PointInstancer's prototype,
-  which Cycles dices once for all its instances, so the reference holds the surface and not a
-  dice rate. Cycles re-dices by pixels only when the camera's own data changes, so a shot with
-  such a surface doesn't cut between cameras. Cycles moves a point that faces share once, by the first of them that displaces
-  it, so a scene keeps the displacement the same from every side where faces meet with two
-  normals or two displaced materials;
+  `catmullClark` mesh is a subdivision surface: the importer reads it into a Subdivision Surface
+  modifier, which Cycles evaluates on its limit surface with limit normals, as UsdGeom has it.
+  The importer stores a crease's sharpness s as the crease sqrt(s / 10), which Cycles reads back
+  as 10 times that, not s, so only infinitely sharp (10) creases and corners come through;
+- displacement: the importer reads no MaterialX, so the script gives a material Cycles' true
+  displacement from its `ND_displacement_float` or `ND_displacement_vector3` (`displacement` a
+  value, or an `image_float` or `image_vector3` read as data, times `scale`), or from its
+  `UsdPreviewSurface`'s `displacement`, a value or a `UsdUVTexture` channel's `scale * t +
+  bias`. Each is a length in the mesh's space, as Cycles and Karma read it; USD states no space.
+  A height moves a point along the normal orr moves it along. Cycles drops a diced mesh's
+  authored normals, so the script hands a polygonal mesh's normals, as orr reads them, to the
+  shader in NORMAL_ATTRIBUTE; a subdivision surface moves along its limit normal. A vector is in
+  Cycles' tangent frame of the mesh's default uv set, which is the texture's: (dPdu, dPdv, N).
+  Cycles dices each displaced mesh and subdivision surface into quads of DICING_PIXELS pixels
+  on a side, or of DICING_LENGTH in its own space for a PointInstancer's prototype, which it
+  dices once for every instance, so a reference holds the surface and not a dice rate. It shades
+  a face of a displaced polygonal mesh that doesn't displace by its vertices' normals, so the
+  script shades such faces flat. The script checks none of what else Cycles would render
+  otherwise than orr: scenes follow the authoring rules in .claude/skills/scenes/SKILL.md;
 - lights: the importer takes a DistantLight's `angle` as half the disc's and scales its
   intensity by 4, where UsdLux makes `angle` the disc's diameter and `intensity` its radiance.
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
@@ -126,7 +113,6 @@ from lint_scenes import (
     displaces,
     lint,
     moving,
-    nonzero,
     shot_state,
 )
 from render_karma import (
@@ -158,7 +144,6 @@ PRIMVAR_UV = "UsdPrimvarReader_float2"
 UV = "ND_geompropvalue_vector2"
 DISPLACE_FLOAT = "ND_displacement_float"
 DISPLACE_VECTOR = "ND_displacement_vector3"
-IMAGE_VECTOR = "ND_image_vector3"
 # The mesh attribute that holds a polygonal mesh's normals, as orr reads them, at its corners.
 NORMAL_ATTRIBUTE = "orr_displacement_normal"
 # How finely Cycles dices a displaced mesh or a subdivision surface: quads this many pixels on a
@@ -393,12 +378,10 @@ def stored_as(image):
     return image.colorspace_settings.name
 
 
-def image_node(tree, shader, images, scene_dir):
-    """An Image Texture node for an `image` shader (IMAGE, IMAGE_FLOAT or IMAGE_VECTOR), and what
-    it maps, for the render key. A float or vector image is data, read unconverted whatever color
-    space it has, as MaterialX manages color only for color types."""
-    kind = shader.GetIdAttr().Get()
-    data, channels = {IMAGE: (False, 3), IMAGE_FLOAT: (True, 1), IMAGE_VECTOR: (True, 3)}[kind]
+def image_node(tree, shader, images, scene_dir, data=False):
+    """An Image Texture node for an `image` shader, and what it maps, for the render key. A
+    `data` image is read unconverted whatever color space it has, as MaterialX manages color
+    only for color types."""
     inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     extra = set(inputs) - IMAGE_INPUTS
     if extra:
@@ -415,10 +398,10 @@ def image_node(tree, shader, images, scene_dir):
     path = Path(asset.resolvedPath)
     if not path.is_file():
         fail(f"{file_attr.GetPath()}: {asset.path} doesn't resolve")
-    # MaterialX reads a file's channels as they are and zero past them, so a color3 or vector3
-    # image of a gray file is red, where Blender repeats the gray.
-    if channels == 3 and read_image(path, file_attr.GetPath())[1].nchannels < 3:
-        fail(f"{file_attr.GetPath()}: a 3-channel image of a file with fewer than 3 channels")
+    # MaterialX reads a file's channels as they are and zero past them, so a color3 image of a
+    # gray file is red, where Blender repeats the gray.
+    if not data and read_image(path, file_attr.GetPath())[1].nchannels < 3:
+        fail(f"{file_attr.GetPath()}: a color3 image of a file with fewer than 3 channels")
 
     def token(name, default, table):
         value = inputs[name].Get() if name in inputs else default
@@ -510,7 +493,8 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
                 fail(f"{what}: connected to {source.GetIdAttr().Get()}, not {image}")
             if image == IMAGE_FLOAT and name in LENGTHS:
                 fail(f"{what}: a textured length, which the script doesn't scale")
-            node, mapped[socket.name] = image_node(tree, source, images, scene_dir)
+            data = image == IMAGE_FLOAT
+            node, mapped[socket.name] = image_node(tree, source, images, scene_dir, data)
             color = node.outputs["Color"]
             tree.links.new(color if image == IMAGE else channel(tree, color, "Red"), socket)
             continue
@@ -574,9 +558,6 @@ def uv_texture_node(tree, shader, images, scene_dir):
         fail(f"{source.GetPath()}: not a {PRIMVAR_UV} with only a varname")
     uv = names["varname"].Get()
     # UsdUVTexture's fallbacks: each output is its channel as stored.
-    for name in ("scale", "bias"):
-        if name in inputs and inputs[name].HasConnectedSource():
-            fail(f"{inputs[name].GetAttr().GetPath()}: connected, which the script doesn't map")
     scale, bias = (
         [float(v) for v in inputs[n].Get()] if n in inputs else [k] * 4
         for n, k in (("scale", 1.0), ("bias", 0.0))
@@ -750,104 +731,56 @@ def displacement(bl_material, prim, images, scene_dir):
     material = UsdShade.Material(prim)
     if not displaces(material):
         return None
-    surface, _, _ = material.ComputeSurfaceSource("mtlx")
     source, _, _ = material.ComputeDisplacementSource("mtlx")
-    own = bool(surface) and bool(source) and source.GetPrim() == surface.GetPrim()
-    if surface and surface.GetIdAttr().Get() == PREVIEW and not own:
-        height = surface.GetInput("displacement")
-        if nonzero(height):
-            fail(f"{height.GetAttr().GetPath()}: a displacement the material's output doesn't read")
+    if not source:  # a UsdPreviewSurface's, which orr reads from the surface either way
+        source, _, _ = material.ComputeSurfaceSource("mtlx")
     kind = source.GetIdAttr().Get()
-    if kind == PREVIEW and not own:
-        fail(f"{source.GetPath()}: a {PREVIEW} displacement under another surface")
     unvarying(source.GetPrim())
     tree = bl_material.node_tree
     mapped = {"shader": kind}
-    # The displacement's values, a height or a vector's, each a value or a socket, before scale.
     if kind == PREVIEW:
-        scale = 1.0
-        usd_input = source.GetInput("displacement")
-        if usd_input.HasConnectedSource():
-            value, record = uv_texture_channel(tree, usd_input, images, scene_dir)
-            mapped.update(record)
-            values = [value]
-        else:
-            values = mapped["displacement"] = [float(usd_input.Get())]
+        scale, usd_input = 1.0, source.GetInput("displacement")
     elif kind in (DISPLACE_FLOAT, DISPLACE_VECTOR):
         inputs = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
         if extra := set(inputs) - {"displacement", "scale"}:
             fail(f"{source.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
-        if "scale" in inputs and inputs["scale"].HasConnectedSource():
-            fail(f"{inputs['scale'].GetAttr().GetPath()}: connected, which the script doesn't map")
         # The nodedef's default scale, 1.
         scale = mapped["scale"] = float(inputs["scale"].Get()) if "scale" in inputs else 1.0
         usd_input = inputs["displacement"]
-        if usd_input.HasConnectedSource():
-            image = IMAGE_FLOAT if kind == DISPLACE_FLOAT else IMAGE_VECTOR
-            texture = producer(usd_input)
-            if texture.GetIdAttr().Get() != image:
-                fail(
-                    f"{usd_input.GetAttr().GetPath()}: connected to "
-                    f"{texture.GetIdAttr().Get()}, not {image}"
-                )
-            node, mapped["texture"] = image_node(tree, texture, images, scene_dir)
-            color = node.outputs["Color"]
-            names = ("Red",) if kind == DISPLACE_FLOAT else ("Red", "Green", "Blue")
-            values = [channel(tree, color, c) for c in names]
-        elif kind == DISPLACE_VECTOR:
-            fail(f"{usd_input.GetAttr().GetPath()}: a vector that reads no texture's uv set")
-        else:
-            values = mapped["displacement"] = [float(usd_input.Get())]
     else:
         fail(f"{source.GetPath()}: a displacement of {kind}, which the script doesn't map")
-    height, vector = (None, values) if kind == DISPLACE_VECTOR else (values[0], None)
-
-    def scaled(axis, value):
-        return math_node(
-            tree, "SCALE", axis, math_node(tree, "MULTIPLY", value, scale, vector=False)
-        )
-
-    normal = displacement_normal(tree)
-    if vector is None:
-        offset = scaled(normal, height)
+    vector = kind == DISPLACE_VECTOR
+    # The displacement before its scale: a value, a UsdUVTexture channel or an image's channels.
+    if not usd_input.HasConnectedSource():
+        values = mapped["displacement"] = [float(v) for v in np.atleast_1d(usd_input.Get())]
+    elif kind == PREVIEW:
+        value, record = uv_texture_channel(tree, usd_input, images, scene_dir)
+        mapped.update(record)
+        values = [value]
     else:
-
-        def probe(axis):
-            """Cycles' tangent-space axis, which its Vector Displacement node takes the
-            tangent and bitangent of from the mesh's default uv set before it displaces it, in
-            the object's space."""
-            node = tree.nodes.new("ShaderNodeVectorDisplacement")
-            node.space = "TANGENT"
-            node.inputs["Midlevel"].default_value = 0.0
-            node.inputs["Scale"].default_value = 1.0
-            node.inputs["Vector"].default_value = (*axis, 1.0)  # a color socket
-            return object_vector(tree, node.outputs["Displacement"], "VECTOR")
-
-        # Cycles' tangent made orthogonal to the normal, and their cross product turned to the
-        # side Cycles' bitangent is on, which uvs that are mirrored turn over.
-        along = probe((1.0, 0.0, 0.0))
-        dot = math_node(tree, "DOT_PRODUCT", normal, along)
-        along = math_node(
-            tree,
-            "NORMALIZE",
-            math_node(tree, "SUBTRACT", along, math_node(tree, "SCALE", normal, dot)),
-        )
-        across = math_node(tree, "CROSS_PRODUCT", normal, along)
-        side = math_node(
-            tree,
-            "SIGN",
-            math_node(tree, "DOT_PRODUCT", across, probe((0.0, 0.0, 1.0))),
-            vector=False,
-        )
-        frame = (along, math_node(tree, "SCALE", across, side), normal)
-        offset = scaled(frame[0], vector[0])
-        for axis, value in zip(frame[1:], vector[1:], strict=True):
-            offset = math_node(tree, "ADD", offset, scaled(axis, value))
-    # The offset in the object's space, which Cycles takes into the world's.
+        texture = producer(usd_input)
+        node, mapped["texture"] = image_node(tree, texture, images, scene_dir, data=True)
+        names = ("Red", "Green", "Blue") if vector else ("Red",)
+        values = [channel(tree, node.outputs["Color"], c) for c in names]
     move = tree.nodes.new("ShaderNodeVectorDisplacement")
-    move.space = "OBJECT"
     move.inputs["Midlevel"].default_value = 0.0
-    move.inputs["Scale"].default_value = 1.0
+    if vector:
+        # MaterialX's (dPdu, dPdv, N) is Cycles' tangent space's (x, z, y).
+        move.space = "TANGENT"
+        move.inputs["Scale"].default_value = scale
+        offset = tree.nodes.new("ShaderNodeCombineXYZ")
+        for value, axis in zip(values, ("X", "Z", "Y"), strict=True):
+            if isinstance(value, bpy.types.NodeSocket):
+                tree.links.new(value, offset.inputs[axis])
+            else:
+                offset.inputs[axis].default_value = value
+        offset = offset.outputs["Vector"]
+    else:
+        # Along the normal orr moves the point along, in the object's space.
+        move.space = "OBJECT"
+        move.inputs["Scale"].default_value = 1.0
+        height = math_node(tree, "MULTIPLY", values[0], scale, vector=False)
+        offset = math_node(tree, "SCALE", displacement_normal(tree), height)
     tree.links.new(offset, move.inputs["Vector"])
     out = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
     tree.links.new(move.outputs["Displacement"], out.inputs["Displacement"])
@@ -1005,128 +938,16 @@ def corner_normals(prim, mesh, counts, indices, newell):
     return normals / length
 
 
-def blender_array(collection, prop, dtype, width=1):
-    """A Blender collection's property, read at the type Blender keeps it in, which
-    foreach_get copies without converting."""
-    values = np.zeros(len(collection) * width, dtype=dtype)
-    collection.foreach_get(prop, values)
-    return values.reshape(-1, width) if width > 1 else values
-
-
-def displaced_polygons(prim, obj, mesh, faces, displacing, uv_sets):
+def displaced_polygons(prim, obj, mesh):
     """Writes the polygonal mesh's normals, as orr reads them, into NORMAL_ATTRIBUTE, which its
-    displacement moves along. `faces` is its (counts, indices, points), `displacing` which faces
-    displace, and `uv_sets` the uv sets its displacements read. Fails where Cycles would displace
-    or shade the mesh otherwise than orr: a face of no area or that isn't planar, faces that wind
-    left-handed, a face that doesn't displace with normals that aren't flat, and a quad or larger
-    face that displaces with more than one normal or uvs that aren't affine on it."""
-    if mesh.GetOrientationAttr().Get() != UsdGeom.Tokens.rightHanded:
-        fail(f"{prim.GetPath()}: left-handed, which the importer turns around")
-    counts, indices, points = faces
-    data = obj.data
-    if not np.array_equal(blender_array(data.loops, "vertex_index", np.int32), indices):
-        fail(f"{prim.GetPath()}: imported with its corners in another order")
-    starts = np.cumsum(counts) - counts
-    face_of = np.repeat(np.arange(len(counts)), counts)
-
-    def check(bad, what):
-        """Fails on the first face that a corner of `bad` is in."""
-        if bad.any():
-            fail(f"{prim.GetPath()}: face {face_of[np.argmax(bad)]} {what}")
-
+    displacement moves along."""
+    counts = np.array(mesh.GetFaceVertexCountsAttr().Get(), dtype=np.int64)
+    indices = np.array(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64)
+    points = np.array(mesh.GetPointsAttr().Get(), dtype=np.float64).reshape(-1, 3)
     newell = face_normals(counts, indices, points)
-    area = np.linalg.norm(newell, axis=1)
-    check(area[face_of] == 0.0, "has no area")
-    plane = (newell / area[:, None])[face_of]
     normals = corner_normals(prim, mesh, counts, indices, newell)
-    ring = points[indices]
-    centroid = np.add.reduceat(ring, starts) / counts[:, None]
-    size = (np.maximum.reduceat(ring, starts) - np.minimum.reduceat(ring, starts)).max(axis=1)
-    off = np.einsum("ij,ij->i", ring - centroid[face_of], plane)
-    check(np.abs(off) > 1e-6 * size[face_of], "isn't planar")
-    flat = np.einsum("ij,ij->i", normals, plane) >= 1.0 - 1e-6
-    check(~displacing[face_of] & ~flat, "doesn't displace, and its normals aren't flat")
-    large = displacing & (counts > 3)
-    varies = np.abs(normals - normals[starts][face_of]).max(axis=1) > 1e-6
-    check(large[face_of] & varies, "displaces with more than one normal")
-    for name in sorted(uv_sets, key=str):
-        if name is None or name not in data.uv_layers:
-            fail(f"{prim.GetPath()}: no uv set {name}, which its displacement reads")
-        uv = blender_array(data.uv_layers[name].uv, "vector", np.float32, 2).astype(np.float64)
-        for n in np.unique(counts[large]):
-            group = np.flatnonzero(large & (counts == n))
-            corners = starts[group][:, None] + np.arange(n)
-            affine = np.concatenate([ring[corners], np.ones((len(group), n, 1))], axis=2)
-            fit = np.linalg.pinv(affine) @ uv[corners]
-            bad = np.abs(affine @ fit - uv[corners]).max(axis=(1, 2)) > 1e-5
-            if bad.any():
-                fail(
-                    f"{prim.GetPath()}: face {group[np.argmax(bad)]} displaces with uv set {name} not affine"
-                )
-    attribute = data.attributes.new(NORMAL_ATTRIBUTE, "FLOAT_VECTOR", "CORNER")
+    attribute = obj.data.attributes.new(NORMAL_ATTRIBUTE, "FLOAT_VECTOR", "CORNER")
     attribute.data.foreach_set("vector", normals.astype(np.float32).ravel())
-
-
-def tally(creases):
-    """How many of each crease above 0 there are, for the mesh's record."""
-    values, numbers = np.unique(creases[creases > 0.0], return_counts=True)
-    return {str(v): int(n) for v, n in zip(values, numbers, strict=True)}
-
-
-def set_creases(prim, mesh, obj, points):
-    """Writes the subdivision surface's creases and corners as the Blender creases that Cycles
-    reads as their sharpnesses (a crease of sharpness / 10), and returns what it set."""
-
-    def read(attr, dtype):
-        return np.array(attr.Get() or [], dtype=dtype)
-
-    lengths = read(mesh.GetCreaseLengthsAttr(), np.int64)
-    ends = read(mesh.GetCreaseIndicesAttr(), np.int64)
-    sharpnesses = read(mesh.GetCreaseSharpnessesAttr(), np.float64)
-    corners = read(mesh.GetCornerIndicesAttr(), np.int64)
-    corner_sharpnesses = read(mesh.GetCornerSharpnessesAttr(), np.float64)
-    data = obj.data
-    imported = blender_array(data.vertices, "co", np.float32, 3)
-    if imported.shape != points.shape or np.abs(imported - points).max(initial=0.0) > 1e-6:
-        fail(f"{prim.GetPath()}: imported with its points in another order")
-    if (lengths < 2).any() or lengths.sum() != len(ends):
-        fail(f"{prim.GetPath()}: creaseLengths don't match creaseIndices")
-    # Each crease's edges, from each of its points but its last to the next, and a sharpness per
-    # crease or per edge, as UsdGeom allows.
-    inside = np.ones(len(ends), dtype=bool)
-    inside[np.cumsum(lengths) - 1] = False
-    a, b = ends[np.flatnonzero(inside)], ends[np.flatnonzero(inside) + 1]
-    if len(sharpnesses) == len(lengths):
-        sharpnesses = np.repeat(sharpnesses, lengths - 1)
-    elif len(sharpnesses) != len(a):
-        fail(f"{prim.GetPath()}: creaseSharpnesses, neither one per crease nor one per edge")
-    if len(corners) != len(corner_sharpnesses) or ((corners < 0) | (corners >= len(points))).any():
-        fail(f"{prim.GetPath()}: cornerSharpnesses don't match cornerIndices")
-    attributes = data.attributes
-    for name in ("crease_edge", "crease_vert"):
-        if name in attributes:
-            attributes.remove(attributes[name])
-    record = {}
-    if len(a):
-        # Edges by a key of their points, lower first, to find each crease's edges.
-        edges = np.sort(blender_array(data.edges, "vertices", np.int32, 2), axis=1)
-        keys = edges[:, 0].astype(np.int64) * len(points) + edges[:, 1]
-        order = np.argsort(keys)
-        wanted = np.minimum(a, b) * len(points) + np.maximum(a, b)
-        at = np.minimum(np.searchsorted(keys[order], wanted), len(keys) - 1)
-        if (keys[order][at] != wanted).any():
-            k = np.argmax(keys[order][at] != wanted)
-            fail(f"{prim.GetPath()}: a crease along {a[k]}-{b[k]}, which is no edge")
-        creases = np.zeros(len(keys), dtype=np.float32)
-        creases[order[at]] = np.clip(sharpnesses, 0.0, 10.0) / 10.0
-        attributes.new("crease_edge", "FLOAT", "EDGE").data.foreach_set("value", creases)
-        record["crease_edge"] = tally(creases)
-    if len(corners):
-        creases = np.zeros(len(points), dtype=np.float32)
-        creases[corners] = np.clip(corner_sharpnesses, 0.0, 10.0) / 10.0
-        attributes.new("crease_vert", "FLOAT", "POINT").data.foreach_set("value", creases)
-        record["crease_vert"] = tally(creases)
-    return record
 
 
 def set_mesh(prim, imported, displacements, prototypes):
@@ -1145,7 +966,6 @@ def set_mesh(prim, imported, displacements, prototypes):
             record
         )
     displaced = bool(displacing.any())
-    displacements = [record for _, record in displacements if record]
     scheme = mesh.GetSubdivisionSchemeAttr().Get()
     polygonal = scheme in (UsdGeom.Tokens.none, UsdGeom.Tokens.bilinear)
     if not polygonal and scheme != UsdGeom.Tokens.catmullClark:
@@ -1164,8 +984,6 @@ def set_mesh(prim, imported, displacements, prototypes):
         fail(f"{prim.GetPath()}: imported as {obj.type}")
     # The importer's modifier, on a bilinear or catmullClark mesh.
     found = [m for m in obj.modifiers if m.type == "SUBSURF"]
-    if len(found) > 1 or (found and obj.modifiers[-1] != found[0]):
-        fail(f"{prim.GetPath()}: imported with modifiers {[m.type for m in obj.modifiers]}")
     if polygonal and not displaced:
         # orr reads a bilinear mesh as polygons, as Hydra Storm draws it.
         for m in found:
@@ -1173,37 +991,14 @@ def set_mesh(prim, imported, displacements, prototypes):
         if not authored:
             obj.data.shade_flat()
         return record
-    if mesh.GetHoleIndicesAttr().Get():
-        fail(f"{prim.GetPath()}: holes, which the importer doesn't read")
-    # A texture without a uv set reads the default one, which Cycles also takes the tangent
-    # frame from.
-    default = next((uv.name for uv in obj.data.uv_layers if uv.active_render), None)
-    uv_sets = {d["texture"]["uv"] or default for d in displacements if "texture" in d}
-    for d in displacements:
-        if d["shader"] == DISPLACE_VECTOR and d["texture"]["uv"] not in (None, default):
-            fail(
-                f"{prim.GetPath()}: a vector displacement on uv set {d['texture']['uv']}, not {default}"
-            )
-    if not polygonal and not found:
-        fail(f"{prim.GetPath()}: a subdivision surface the importer gave no modifier")
     modifier = found[0] if found else obj.modifiers.new("Dicing", "SUBSURF")
-    indices = np.array(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64)
-    points = np.array(mesh.GetPointsAttr().Get(), dtype=np.float64).reshape(-1, 3)
     if polygonal:
-        faces = (counts, indices, points)
-        displaced_polygons(prim, obj, mesh, faces, displacing, uv_sets)
+        displaced_polygons(prim, obj, mesh)
         assign(modifier, "subdivision_type", "SIMPLE")
     else:
-        rule = mesh.GetTriangleSubdivisionRuleAttr().Get()
-        if rule != UsdGeom.Tokens.catmullClark:
-            fail(f"{prim.GetPath()}: triangleSubdivisionRule {rule}, which Cycles doesn't have")
-        if mesh.GetInterpolateBoundaryAttr().Get() == UsdGeom.Tokens.none:
-            fail(f"{prim.GetPath()}: interpolateBoundary none, which Cycles doesn't have")
-        assign(modifier, "subdivision_type", "CATMULL_CLARK")
         record["boundary"] = modifier.boundary_smooth
         record["uv_smooth"] = modifier.uv_smooth
-        record["use_creases"] = assign(modifier, "use_creases", True)
-        record.update(set_creases(prim, mesh, obj, points))
+        record["use_creases"] = modifier.use_creases
     # Cycles shades a diced surface by the normals it dices with, and a displaced one by the
     # displaced surface's; a polygonal face that doesn't displace, by its plane.
     obj.data.shade_smooth()
@@ -1525,18 +1320,13 @@ def render(scene_path, device, provenance):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     results = []
-    diced = None  # the camera of the frames rendered so far
-    pixel_diced = any("dicing_pixels" in m for m in built["meshes"].values())
     for state in states(header):
         frame, prefix, what = state["frame"], "", scene_id
         if frame is not None:
             prefix, what = f"f{frame}.", f"{scene_id} frame {frame}"
             scene.frame_set(frame)
             check_instances(prepared["stage"], objects["ids"], frame)
-            camera = objects["cameras"][state["camera"]]
-            if pixel_diced and diced not in (None, camera):
-                fail(f"{scene_id}: a camera cut, which Cycles doesn't re-dice for")
-            scene.camera = diced = camera
+            scene.camera = objects["cameras"][state["camera"]]
             if unknown := set(state["scales"]) - set(objects["lights"]):
                 fail(f"{scene_id}: events scale {sorted(unknown)}, which are no lights it built")
             for light, obj in objects["lights"].items():

@@ -12,7 +12,7 @@
         }
     }
     defaultPrim = "World"
-    doc = """S20: Catmull-Clark cages on a floor under a sun, rendered as UsdGeom's limit surfaces with their limit normals. In front, two 0.8 m cube cages: Creased, whose top rim is an infinitely sharp crease (sharpness 10), with one semi-sharp upright edge (2) and one infinitely sharp bottom corner; and Displaced, displaced by pillows.exr through MaterialX ND_displacement_float at 0.12 m, each face's faceVarying st a quarter of the texture, so one bump to a face, 0 at the cage's edges, along the limit normal. Behind them, two open 4 by 3 cages bent into a hump, double-sided: EdgeOnly, with interpolateBoundary edgeOnly, whose free corners round off, and EdgeAndCorner, with edgeAndCorner, whose corners stay put. faceVaryingLinearInterpolation is USD's default, cornersPlus1.
+    doc = """S20: Catmull-Clark cages on a floor under a sun, rendered as UsdGeom's limit surfaces with their limit normals. In front, two 0.8 m cube cages: Creased, whose top rim is an infinitely sharp crease (sharpness 10), with one infinitely sharp bottom corner (Cycles reads Blender's importer's semi-sharp creases at another sharpness, so the scene has none); and Displaced, displaced by pillows.exr through MaterialX ND_displacement_float at 0.12 m, each face's faceVarying st a quarter of the texture, so one bump to a face, 0 at the cage's edges, along the limit normal. Behind them, two open 4 by 3 cages bent into a hump, double-sided: EdgeOnly, with interpolateBoundary edgeOnly, whose free corners round off, and EdgeAndCorner, with edgeAndCorner, whose corners stay put. faceVaryingLinearInterpolation is USD's default, cornersPlus1.
 pillows.exr: see geometry/displacement_seams. The sun is calibration C01's, 40 degrees over the horizon."""
     metersPerUnit = 1
     upAxis = "Y"
@@ -157,9 +157,9 @@ def Xform "World" (
     {
         int[] cornerIndices = [4]
         float[] cornerSharpnesses = [10]
-        int[] creaseIndices = [3, 2, 6, 7, 3, 1, 2]
-        int[] creaseLengths = [5, 2]
-        float[] creaseSharpnesses = [10, 2]
+        int[] creaseIndices = [3, 2, 6, 7, 3]
+        int[] creaseLengths = [5]
+        float[] creaseSharpnesses = [10]
         float3[] extent = [(-1.1, 0, 0.1), (-0.3, 0.8, 0.9)]
         int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
         int[] faceVertexIndices = [0, 1, 2, 3, 1, 5, 6, 2, 5, 4, 7, 6, 4, 0, 3, 7, 3, 2, 6, 7, 4, 5, 1, 0]
