@@ -2,7 +2,7 @@
 
 Test scenes for [orr](https://github.com/pavlov-net/orr) and the tools that render and publish
 their references. `README.md` covers the layout and the tools. To add or edit a scene, follow
-`.claude/skills/test-scenes/SKILL.md`.
+`.claude/skills/test-scene/SKILL.md`.
 
 ## Rules
 
