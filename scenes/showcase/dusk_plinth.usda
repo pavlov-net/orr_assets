@@ -1,7 +1,7 @@
 #usda 1.0
 (
     defaultPrim = "World"
-    doc = """Dusk plinth: a glass pyramid, a chrome sphere and a glass torus on a dark coated plinth rimmed with light, a thin-film crystal floating above, and a glowing arch behind, lit by a low sun. orr's usd-viewer example renders it under orr_atmosphere's sky; it reads best with height fog, `--fog 0.003,3`."""
+    doc = """Dusk plinth: a glass pyramid, a chrome sphere and a glass torus on a dark coated plinth rimmed with light, a thin-film crystal floating above, and a glowing arch behind, lit by a low sun. orr's scene-viewer example renders it under orr_atmosphere's sky; it reads best with height fog, `--fog 0.003,3`."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -147,6 +147,8 @@ def Xform "World" (
                 uniform token info:id = "ND_open_pbr_surface_surfaceshader"
                 float inputs:specular_ior = 1.72
                 float inputs:specular_roughness = 0
+                float inputs:transmission_dispersion_abbe_number = 20
+                float inputs:transmission_dispersion_scale = 1
                 float inputs:transmission_weight = 1
                 token outputs:out
             }

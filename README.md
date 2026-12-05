@@ -13,4 +13,4 @@ renderers can change without orr changing.
 
 Under `scenes/showcase/` are scenes made to show orr off rather than to test it, such as
 `scenes/showcase/dusk_plinth.usda`. They carry no test data, references or playlist entries, and
-the tools skip them. orr's `usd-viewer` example renders them.
+the tools skip them. orr's `scene-viewer` example renders them.
