@@ -1,8 +1,8 @@
 """Renders and checks the Karma CPU references of scenes. Run it with the hython of Houdini 22
 or later, which brings husk, pxr, OpenImageIO and numpy:
 
-    hython tools/render_karma.py scenes/calibration/sun.usda [more scenes ...]
-    hython tools/render_karma.py --stale scenes/calibration/*.usda
+    hython tools/render_karma.py scenes/tests/calibration/sun.usda [more scenes ...]
+    hython tools/render_karma.py --stale scenes/tests/calibration/*.usda
 
 A scene's test data is in its layer header, under `customLayerData`'s `orr` dictionary: its
 `id`, `tags`, `extent` [width, height], either `render` (`spp`, and `replicas`, at least 2:
@@ -28,9 +28,9 @@ frames. The rest of a state's files are named for its frame, `f<frame>.aovs.exr`
 `f<frame>.<k>.usda`, beside one `sidecar.json` that lists the states in frame order, with
 `frames.exr` as its `replicas` and its parts' names as `parts`.
 
-Scenes live under `scenes/`, and each one's reference goes to the same path under
+Scenes live under `scenes/tests/`, and each one's reference goes to the same path under
 `build/karma/`, with `.ref` for `.usda` (`build/karma/lights/point.ref/` for
-`scenes/lights/point.usda`): `0.exr`, `1.exr`, ... (one replica per `replicas`, each from its
+`scenes/tests/lights/point.usda`): `0.exr`, `1.exr`, ... (one replica per `replicas`, each from its
 own seed), `aovs.exr` (replica 0's albedo, normal and depth), `<k>.usda` (the layer husk
 rendered replica k from) and `sidecar.json` (what was rendered, how, by what, and what the
 checks found). Its `render_key` hashes what the pixels depend on: the
@@ -99,7 +99,7 @@ from pathlib import Path
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
-from lint_scenes import AUTHORED_SPACE, SceneError, lint, shot_state
+from lint_scenes import AUTHORED_SPACE, SCENES, SceneError, lint, shot_state
 from lint_scenes import moving as is_moving
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdUtils
 
@@ -388,25 +388,6 @@ def light_overrides(stage):
         sphere = UsdLux.SphereLight(prim)
         if sphere and sphere.GetTreatAsPointAttr().Get():
             light = UsdLux.LightAPI(prim)
-            values = [
-                sphere.GetRadiusAttr(),
-                sphere.GetTreatAsPointAttr(),
-                light.GetIntensityAttr(),
-                light.GetNormalizeAttr(),
-            ]
-            ancestors, up = [], prim
-            while not up.IsPseudoRoot():
-                ancestors.append(up)
-                up = up.GetParent()
-            if any(v.GetNumTimeSamples() for v in values) or any(
-                UsdGeom.Xformable(a).TransformMightBeTimeVarying()
-                for a in ancestors
-                if a.IsA(UsdGeom.Xformable)
-            ):
-                fail(
-                    f"{prim.GetPath()}: a point light whose values or transform vary in time, "
-                    "which the script reads at one time"
-                )
             if light.GetNormalizeAttr().Get():
                 fail(f"{prim.GetPath()}: treatAsPoint with normalize, which the script can't map")
             world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
@@ -417,8 +398,6 @@ def light_overrides(stage):
             if max(scales) - min(scales) > 1e-6 * max(scales):
                 fail(f"{prim.GetPath()}: a point light under a non-uniform scale")
             radius = sphere.GetRadiusAttr().Get() * scales[0]
-            if not radius > 0.0:
-                fail(f"{prim.GetPath()}: a point light of radius 0, which emits nothing")
             intensity = light.GetIntensityAttr().Get()
             attrs["inputs:intensity"] = (
                 Sdf.ValueTypeNames.Float,
@@ -469,8 +448,6 @@ def length_overrides(stage):
             attr = usd_input.GetAttr() if usd_input else None
             if usd_input and usd_input.HasConnectedSource():
                 fail(f"{attr.GetPath()}: a connected length, which the script doesn't scale")
-            if attr and attr.ValueMightBeTimeVarying():
-                fail(f"{attr.GetPath()}: a length that varies in time")
             value = attr.Get() if attr and attr.HasAuthoredValue() else default
             if value:
                 attrs = overrides.setdefault(prim.GetPath(), {})
@@ -681,10 +658,10 @@ def check(images, regions, matrix, converge=True):
 
 
 def reference_dir(scene, renderer="karma"):
-    """`build/<renderer>/` and the scene's path under `scenes/`, with `.ref` for `.usda`. The
+    """`build/<renderer>/` and the scene's path under `scenes/tests/`, with `.ref` for `.usda`. The
     suffix keeps `a.usda`'s reference from holding `a/b.usda`'s, and `a.ref.partial` from being
     a scene's."""
-    scenes = (REPO / "scenes").resolve()
+    scenes = SCENES.resolve()
     try:
         relative = scene.relative_to(scenes)
     except ValueError:

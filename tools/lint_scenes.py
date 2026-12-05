@@ -1,7 +1,7 @@
 """Checks test scenes before anything renders them, wherever they were authored. Run it with any
 Python that has pxr and numpy (hython has both):
 
-    python tools/lint_scenes.py              # every scene under scenes/
+    python tools/lint_scenes.py              # every scene under scenes/tests/
     python tools/lint_scenes.py a.usda b.usda
 
 A scene passes when:
@@ -33,6 +33,8 @@ import numpy as np
 from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
 
 REPO = Path(__file__).resolve().parent.parent
+# The test scenes; a scene's name is its path below here without `.usda`.
+SCENES = REPO / "scenes" / "tests"
 # The space USD takes a color without a color space to be in.
 AUTHORED_SPACE = "lin_rec709_scene"
 
@@ -280,9 +282,11 @@ def check_motion(stage, header):
     is a PointInstancer's, and holds still through each still stretch of the shot: from frame 0
     and after each motion an event declares, up to the next motion."""
     shot = header["shot"]
+    # Every active prim, classes and overs too, which connections can reach.
+    everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
     sampled = [
         attr
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies())
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything)
         for attr in prim.GetAttributes()
         if attr.GetNumTimeSamples() > 0
     ]
@@ -595,7 +599,7 @@ def is_scene(path):
 
 def main():
     paths = [Path(a) for a in sys.argv[1:]] or [
-        p for p in sorted((REPO / "scenes").rglob("*.usda")) if is_scene(p)
+        p for p in sorted(SCENES.rglob("*.usda")) if is_scene(p)
     ]
     failed = 0
     for path in paths:

@@ -9,19 +9,19 @@ and point orr at them with `ORR_PLAYLISTS=<this checkout>/build/playlists`. They
 scene's references from the renderer tools/render.py gives it, under `build/<renderer>/`, as
 releases carry them; `--renderer` lists one renderer's for every scene, to compare with.
 
-A playlist lists each scene under its path below `scenes/` without `.usda`, with its stage and,
-once they are rendered, its replicas and sidecar. Every path is relative to the playlist, so
+A playlist lists each scene under its path below `scenes/tests/` without `.usda`, with its stage
+and, once they are rendered, its replicas and sidecar. Every path is relative to the playlist, so
 orr needs to know nothing of where this checkout keeps its files or what rendered them:
 
     [[scene]]
     name = "lights/rect"
-    stage = "../../scenes/lights/rect.usda"
+    stage = "../../scenes/tests/lights/rect.usda"
     replicas = ["../blender/lights/rect.ref/0.exr", "../blender/lights/rect.ref/1.exr"]
     sidecar = "../blender/lights/rect.ref/sidecar.json"
 
 A scene with `render` settings and no reference yet is listed without one, and orr reports it
 as not assessed.
-A layer under `scenes/` with no `orr` test data in its header isn't a scene and isn't listed.
+A layer under `scenes/tests/` with no `orr` test data in its header isn't a scene and isn't listed.
 tools/release.py picks the same scenes and writes them in the same format.
 """
 
@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from render import check_renderers
 from render import renderer as renderer_of
-from render_karma import REPO, reference_dir
+from render_karma import REPO, SCENES, reference_dir
 
 OUT = REPO / "build" / "playlists"
 
@@ -81,7 +81,7 @@ def entry(scene, renderer=None):
     """The scene's tags and its playlist entry; None for a layer with no `orr` test data. A
     layer that won't open, or whose `orr` isn't a dictionary, is in every playlist, for orr to
     report it. Its references are `renderer`'s, or where that's None, its own renderer's."""
-    name = scene.relative_to(REPO / "scenes").with_suffix("").as_posix()
+    name = scene.relative_to(SCENES).with_suffix("").as_posix()
     try:
         layer = Sdf.Layer.FindOrOpen(str(scene))
     except Tf.ErrorException:
@@ -107,7 +107,7 @@ def playlists(renderer=None):
     """Each playlist's name and its entries, with `renderer`'s references, or where that's None,
     each scene's own renderer's."""
     check_renderers()
-    scenes = sorted((REPO / "scenes").rglob("*.usda"))
+    scenes = sorted(SCENES.rglob("*.usda"))
     entries = [e for e in (entry(s, renderer) for s in scenes) if e is not None]
     lists = {
         "quick": [e for tags, e in entries if "quick" in tags],
