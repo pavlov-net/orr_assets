@@ -32,15 +32,22 @@ otherwise than orr, the script sets what it imported from the scene itself, in a
 hook:
 - materials: the importer reads only UsdPreviewSurface, so each material whose surface is
   MaterialX's `open_pbr_surface` becomes an OpenPBR BSDF node with the same inputs. An input is
-  a value, or an `image` node (`ND_image_color3`) whose texture coordinates are a
-  `geompropvalue` UV set or the default one. An input the shader doesn't give a value takes
-  the nodedef's default, unconverted, as orr's working-space default is (only
+  a value, an `image` node (`ND_image_color3`) whose texture coordinates are a `geompropvalue`
+  UV set or the default one, or a `geompropvalue_color3` of a color primvar in the scene's
+  linear Rec.709, which the importer converts to the working space. A geometry normal is a
+  `normalmap` of an `image_vector3`, in the MikkTSpace frame of the uv set its `tangent` and
+  `bitangent` nodes name, or in object space for a MaterialX 1.38 `space` of `object`; a
+  geometry tangent is a world `tangent` node or a `rotate3d` of one about the world `normal` by
+  a multiple of 90 degrees, and without one, a layer with anisotropy takes the uv tangent of
+  `st`. The header's `uv1` names the primvar of uv set 1. An input the shader doesn't give a
+  value takes the nodedef's default, unconverted, as orr's working-space default is (only
   `subsurface_radius_scale`'s isn't gray). `transmission_depth` and `subsurface_radius` are in
   OpenPBR's centimeters, as a USD input states no unit. An `image_float` (`ND_image_float`)
-  reads its file's first channel into a scalar input. A `UsdPreviewSurface` becomes the
-  OpenPBR BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`,
-  `roughness`, `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above
-  0, from a value or a `UsdUVTexture` channel's `scale * t + bias`;
+  reads its file's first channel into a scalar input. A `UsdPreviewSurface` becomes the OpenPBR
+  BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`, `roughness`,
+  `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above 0, from a
+  value or a `UsdUVTexture` channel's `scale * t + bias`, whose `st` may pass through a
+  `UsdTransform2d`;
 - meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
   orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
   script shades those flat. A cube of 8 shared points would otherwise refract like a lens. A
@@ -68,7 +75,10 @@ hook:
   Each light gets UsdLux's radiance: Cycles emits `energy` as a sun's radiance and `energy / π`
   as a rect or sphere light's, or a point's intensity, each divided by its area where
   `normalize` is on. A SphereLight with `treatAsPoint` emits as the sphere it stands for, `L π
-  r²` candela, as orr reads it and render_karma.py renders it;
+  r²` candela, as orr reads it and render_karma.py renders it. ShadowAPI's `shadow:enable`
+  turns a light's shadow off, which the importer doesn't read. ShapingAPI's cone and focus
+  become an emission shader that scales the light as hdEmbree shapes one, since the importer
+  makes a shaped sphere light a spot of another falloff and narrows a rect light's spread;
 - the camera sees domes and distant light discs, as orr's sky pixels do, and not sphere or rect
   lights, which orr's camera rays pass through;
 - domes: the importer makes the world's background from a DomeLight's texture and orientation;
@@ -100,6 +110,7 @@ import time
 from pathlib import Path
 
 import bpy
+import mathutils
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
@@ -138,6 +149,16 @@ DEPTH = 64
 OPEN_PBR = "ND_open_pbr_surface_surfaceshader"
 IMAGE = "ND_image_color3"
 IMAGE_FLOAT = "ND_image_float"
+IMAGE_VECTOR = "ND_image_vector3"
+TRANSFORM2D = "UsdTransform2d"
+NORMALIZE = "ND_normalize_vector3"
+# MaterialX 1.39's normal maps, and 1.38's, whose `space` may be `object`.
+NORMAL_MAPS = {"ND_normalmap_float", "ND_normalmap_vector2", "ND_normalmap"}
+NORMAL = "ND_normal_vector3"
+TANGENT = "ND_tangent_vector3"
+BITANGENT = "ND_bitangent_vector3"
+ROTATE3D = "ND_rotate3d_vector3"
+PRIMVAR_COLOR = "ND_geompropvalue_color3"
 PREVIEW = "UsdPreviewSurface"
 UV_TEXTURE = "UsdUVTexture"
 PRIMVAR_UV = "UsdPrimvarReader_float2"
@@ -404,15 +425,9 @@ def image_node(tree, shader, images, scene_dir, data=False):
     u, v = (token(n, "periodic", ADDRESS_MODES) for n in ("uaddressmode", "vaddressmode"))
     if u != v:
         fail(f"{shader.GetPath()}: address modes {u} and {v}; Blender's image has one")
-    uv = None
+    coordinates, uv = None, None
     if "texcoord" in inputs:
-        source = producer(inputs["texcoord"])
-        if source.GetIdAttr().Get() != UV:
-            fail(f"{shader.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
-        names = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
-        if set(names) != {"geomprop"}:
-            fail(f"{source.GetPath()}: inputs {sorted(names)}, not only geomprop")
-        uv = names["geomprop"].Get()
+        coordinates, uv = texcoord(tree, inputs["texcoord"])
 
     # One image per file and color space, as Blender's image has one.
     key = (str(path), TEXTURE_SPACES[space])
@@ -422,10 +437,8 @@ def image_node(tree, shader, images, scene_dir, data=False):
     node.image = images[key]
     node.interpolation = filtering
     node.extension = u
-    if uv is not None:
-        uv_node = tree.nodes.new("ShaderNodeUVMap")
-        uv_node.uv_map = uv
-        tree.links.new(uv_node.outputs["UV"], node.inputs["Vector"])
+    if coordinates is not None:
+        tree.links.new(coordinates, node.inputs["Vector"])
     try:
         name = path.relative_to(scene_dir).as_posix()
     except ValueError:
@@ -438,6 +451,179 @@ def image_node(tree, shader, images, scene_dir, data=False):
         "extension": u,
         "uv": uv,
     }
+
+
+def authored_inputs(shader, allowed):
+    """The shader's inputs with a value or a connection, by name; fails on one not in
+    `allowed`, which the script doesn't map."""
+    inputs = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
+    extra = set(inputs) - set(allowed)
+    if extra:
+        fail(f"{shader.GetPath()}: inputs {sorted(extra)}, which the script doesn't map")
+    return inputs
+
+
+def value_of(shader, name, default):
+    """Input `name` of `shader` as a value, or `default`, its nodedef's, where it has none;
+    fails where it's connected."""
+    usd_input = shader.GetInput(name)
+    if usd_input and usd_input.HasConnectedSource():
+        fail(f"{usd_input.GetAttr().GetPath()}: connected, which the script doesn't map")
+    if usd_input and usd_input.GetAttr().HasValue():
+        return usd_input.Get()
+    return default
+
+
+def uv_set(index, what):
+    """The primvar of MaterialX's uv set `index`: `st`, or the scene header's `uv1`."""
+    names = ["st", *([OrrImport.uv1] if OrrImport.uv1 else [])]
+    if index not in range(len(names)):
+        fail(f"{what}: uv set {index}, which the scene's header doesn't name")
+    return names[int(index)]
+
+
+def rotated_uv(tree, uv, degrees):
+    """`uv` turned counterclockwise about the origin by `degrees`."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    combine = tree.nodes.new("ShaderNodeCombineXYZ")
+    tree.links.new(math_node(tree, "DOT_PRODUCT", uv, (c, -s, 0.0)), combine.inputs["X"])
+    tree.links.new(math_node(tree, "DOT_PRODUCT", uv, (s, c, 0.0)), combine.inputs["Y"])
+    return combine.outputs["Vector"]
+
+
+def texcoord(tree, usd_input):
+    """The UV Map node a MaterialX image reads its coordinates from, for its `texcoord` input,
+    a `geompropvalue` of a uv set, and the set."""
+    source = producer(usd_input)
+    if source.GetIdAttr().Get() != UV:
+        fail(f"{source.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
+    names = authored_inputs(source, {"geomprop"})
+    if "geomprop" not in names:
+        fail(f"{source.GetPath()}: no geomprop")
+    node = tree.nodes.new("ShaderNodeUVMap")
+    node.uv_map = names["geomprop"].Get()
+    return node.outputs["UV"], node.uv_map
+
+
+def past_normalize(usd_input):
+    """The shader an input reads, past `normalize` nodes, which keep a vector's direction."""
+    source = producer(usd_input)
+    while source.GetIdAttr().Get() == NORMALIZE:
+        inner = source.GetInput("in")
+        if not inner or not inner.HasConnectedSource():
+            fail(f"{source.GetPath()}: normalizes no connection")
+        source = producer(inner)
+    return source
+
+
+def frame_set(normalmap, name, kind):
+    """The uv set of the `kind` node (tangent or bitangent) on `normalmap`'s input `name`; set
+    0, the default geometric property's, where it has none."""
+    usd_input = normalmap.GetInput(name)
+    if not usd_input or not valued(usd_input):
+        return 0
+    node = past_normalize(usd_input)
+    if node.GetIdAttr().Get() != kind:
+        fail(f"{usd_input.GetAttr().GetPath()}: not a {kind}")
+    authored_inputs(node, {"space", "index"})
+    return value_of(node, "index", 0)
+
+
+def normal_map(tree, shader, images, scene_dir):
+    """A Normal Map node for a `normalmap` shader, whose `in` is an image read as data, and what
+    it maps. Cycles decodes `2 in - 1` as MaterialX does, in the mesh's MikkTSpace frame of the
+    uv set the tangent and bitangent nodes name, or with a 1.38 `space` of `object`, in the
+    object's space."""
+    kind = shader.GetIdAttr().Get()
+    allowed = {"in", "scale", "tangent", "bitangent"} | (
+        {"space"} if kind == "ND_normalmap" else set()
+    )
+    inputs = authored_inputs(shader, allowed)
+    space = value_of(shader, "space", "tangent")
+    # Cycles' strength blends toward the surface's normal, where MaterialX's scale stretches the
+    # map's tangent components: they agree at 1 alone.
+    if not np.allclose(value_of(shader, "scale", 1.0), 1.0):
+        fail(f"{shader.GetPath()}: a scale other than 1, which Cycles' strength isn't")
+    if "in" not in inputs:
+        fail(f"{shader.GetPath()}: no in")
+    image = producer(inputs["in"])
+    if image.GetIdAttr().Get() != IMAGE_VECTOR:
+        fail(f"{shader.GetPath()}: in from {image.GetIdAttr().Get()}, not {IMAGE_VECTOR}")
+    node, texture = image_node(tree, image, images, scene_dir, data=True)
+    mapped = tree.nodes.new("ShaderNodeNormalMap")
+    record = {"space": space, "texture": texture}
+    if space == "object":
+        if {"tangent", "bitangent"} & set(inputs):
+            fail(f"{shader.GetPath()}: an object space map with a tangent frame")
+        mapped.space = "OBJECT"
+    elif space == "tangent":
+        sets = {frame_set(shader, "tangent", TANGENT), frame_set(shader, "bitangent", BITANGENT)}
+        if len(sets) != 1:
+            fail(f"{shader.GetPath()}: its tangent and bitangent follow uv sets {sorted(sets)}")
+        mapped.space = "TANGENT"
+        mapped.uv_map = record["uv"] = uv_set(sets.pop(), shader.GetPath())
+    else:
+        fail(f"{shader.GetPath()}: space {space!r}, not tangent or object")
+    tree.links.new(node.outputs["Color"], mapped.inputs["Color"])
+    return mapped.outputs["Normal"], record
+
+
+def uv_tangent(tree, uv):
+    """The mesh's MikkTSpace tangent of uv set `uv`, as MaterialX's `tangent` node and
+    OpenPBR's default `Tworld` read it."""
+    node = tree.nodes.new("ShaderNodeTangent")
+    node.direction_type = "UV_MAP"
+    node.uv_map = uv
+    return node.outputs["Tangent"]
+
+
+def tangent(tree, usd_input):
+    """The socket of a `geometry_tangent` or `geometry_coat_tangent` input, and what it maps:
+    a world space `tangent` node, or a `rotate3d` of one about the world space `normal`, by a
+    multiple of 90 degrees. Rotating `in` by `amount`, MaterialX's `rotate3d` turns it
+    clockwise seen from the axis's tip, so its angle about the axis is `-amount`."""
+    source = past_normalize(usd_input)
+    kind = source.GetIdAttr().Get()
+    if kind == TANGENT:
+        authored_inputs(source, {"space", "index"})
+        if value_of(source, "space", "object") != "world":
+            fail(f"{source.GetPath()}: not in world space, which OpenPBR's tangent is")
+        uv = uv_set(value_of(source, "index", 0), source.GetPath())
+        return uv_tangent(tree, uv), {"uv": uv}
+    if kind != ROTATE3D:
+        fail(f"{source.GetPath()}: a tangent from {kind}, not {TANGENT} or {ROTATE3D}")
+    inputs = authored_inputs(source, {"in", "amount", "axis"})
+    amount = value_of(source, "amount", 0.0)
+    if amount % 90.0:
+        fail(f"{source.GetPath()}: turns by {amount}, not a multiple of 90 degrees")
+    if "axis" not in inputs or "in" not in inputs:
+        fail(f"{source.GetPath()}: no axis or no in")
+    axis = past_normalize(inputs["axis"])
+    if axis.GetIdAttr().Get() != NORMAL or value_of(axis, "space", "object") != "world":
+        fail(f"{source.GetPath()}: turns about an axis other than the world space normal")
+    authored_inputs(axis, {"space"})
+    turned, record = tangent(tree, inputs["in"])
+    if "rotate3d" in record:
+        fail(f"{source.GetPath()}: turns a turned tangent")
+    rotate = tree.nodes.new("ShaderNodeVectorRotate")
+    rotate.rotation_type = "AXIS_ANGLE"
+    tree.links.new(turned, rotate.inputs["Vector"])
+    tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Normal"], rotate.inputs["Axis"])
+    rotate.inputs["Angle"].default_value = -math.radians(amount)
+    return rotate.outputs["Vector"], {**record, "rotate3d": amount}
+
+
+def primvar_color(tree, shader):
+    """An Attribute node for a `geompropvalue` of a color3 primvar, and its record. The importer
+    converts the primvar to the working space ([`check_colors`])."""
+    inputs = authored_inputs(shader, {"geomprop"})
+    if "geomprop" not in inputs:
+        fail(f"{shader.GetPath()}: no geomprop")
+    node = tree.nodes.new("ShaderNodeAttribute")
+    node.attribute_type = "GEOMETRY"
+    node.attribute_name = inputs["geomprop"].Get()
+    OrrImport.colors.add(node.attribute_name)
+    return node.outputs["Color"], {"primvar": node.attribute_name}
 
 
 def open_pbr_node(bl_material):
@@ -466,7 +652,23 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
     tree, bsdf = open_pbr_node(bl_material)
     authored = {i.GetBaseName(): i for i in shader.GetInputs()}
     mapped = {}
-    for name in sorted(set(defaults) | set(authored)):
+
+    def anisotropic(layer):
+        usd_input = authored.get(f"{layer}_roughness_anisotropy")
+        return (
+            usd_input is not None
+            and valued(usd_input)
+            and (usd_input.HasConnectedSource() or usd_input.Get() != 0.0)
+        )
+
+    # The geometric inputs' defaults are geometric properties, which the nodedef gives no value.
+    geometric = {
+        "geometry_normal",
+        "geometry_coat_normal",
+        "geometry_tangent",
+        "geometry_coat_tangent",
+    }
+    for name in sorted(set(defaults) | set(authored) | geometric):
         what = authored[name].GetAttr().GetPath() if name in authored else f"{OPEN_PBR}.{name}"
         socket = bsdf.inputs.get(socket_name(name))
         if socket is None:
@@ -474,8 +676,33 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         usd_input = authored.get(name)
         if usd_input is not None and not valued(usd_input):
             usd_input = None  # declared without a value: the default, as orr reads it
+        if socket.type == "VECTOR":
+            if name in ("geometry_normal", "geometry_coat_normal"):
+                if usd_input is None:
+                    continue  # the node's default reads the shading normal, as Nworld is
+                source = past_normalize(usd_input)
+                if source.GetIdAttr().Get() not in NORMAL_MAPS:
+                    fail(f"{what}: from {source.GetIdAttr().Get()}, not a normalmap")
+                out, mapped[socket.name] = normal_map(tree, source, images, scene_dir)
+            elif name in ("geometry_tangent", "geometry_coat_tangent"):
+                if usd_input is None:
+                    # Tworld, the nodedef's default, where the layer reads a tangent: Cycles'
+                    # own default is radial about the object's axis.
+                    if not anisotropic("specular" if name == "geometry_tangent" else "coat"):
+                        continue
+                    out, mapped[socket.name] = uv_tangent(tree, "st"), {"uv": "st"}
+                else:
+                    out, mapped[socket.name] = tangent(tree, usd_input)
+            else:
+                fail(f"{what}: a vector input the script doesn't map")
+            tree.links.new(out, socket)
+            continue
         if usd_input is not None and usd_input.HasConnectedSource():
             source = producer(usd_input)
+            if source.GetIdAttr().Get() == PRIMVAR_COLOR and socket.type == "RGBA":
+                out, mapped[socket.name] = primvar_color(tree, source)
+                tree.links.new(out, socket)
+                continue
             # A float image reads the file's first channel, as MaterialX's image does.
             image = {"RGBA": IMAGE, "VALUE": IMAGE_FLOAT}.get(socket.type)
             if image is None:
@@ -489,8 +716,6 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             color = node.outputs["Color"]
             tree.links.new(color if image == IMAGE else channel(tree, color, "Red"), socket)
             continue
-        if usd_input is None and socket.type == "VECTOR":
-            continue  # geometry_normal and the like: the node's default reads the geometry's
         if usd_input is None and name not in defaults:
             fail(f"{what}: no value, and the nodedef gives no default")
         if usd_input is not None:
@@ -544,6 +769,17 @@ def uv_texture_node(tree, shader, images, scene_dir):
     if "st" not in inputs:
         fail(f"{shader.GetPath()}: no st, whose default (0, 0) reads one texel")
     source = producer(inputs["st"])
+    transform = None
+    if source.GetIdAttr().Get() == TRANSFORM2D:
+        names = authored_inputs(source, {"in", "scale", "rotation", "translation"})
+        if "in" not in names:
+            fail(f"{source.GetPath()}: no in")
+        transform = {
+            "scale": list(value_of(source, "scale", (1.0, 1.0))),
+            "rotation": value_of(source, "rotation", 0.0),
+            "translation": list(value_of(source, "translation", (0.0, 0.0))),
+        }
+        source = producer(names["in"])
     names = {i.GetBaseName(): i for i in source.GetInputs() if valued(i)}
     if source.GetIdAttr().Get() != PRIMVAR_UV or set(names) != {"varname"}:
         fail(f"{source.GetPath()}: not a {PRIMVAR_UV} with only a varname")
@@ -562,12 +798,19 @@ def uv_texture_node(tree, shader, images, scene_dir):
     node.extension = u
     uv_node = tree.nodes.new("ShaderNodeUVMap")
     uv_node.uv_map = uv
-    tree.links.new(uv_node.outputs["UV"], node.inputs["Vector"])
+    coordinates = uv_node.outputs["UV"]
+    if transform is not None:
+        # UsdTransform2d scales, then turns counterclockwise, then translates.
+        scaled = math_node(tree, "MULTIPLY", coordinates, (*transform["scale"], 1.0))
+        turned = rotated_uv(tree, scaled, transform["rotation"])
+        coordinates = math_node(tree, "ADD", turned, (*transform["translation"], 0.0))
+    tree.links.new(coordinates, node.inputs["Vector"])
     try:
         name = path.relative_to(scene_dir).as_posix()
     except ValueError:
         name = path.name
     return node, {
+        "transform": transform,
         "file": name,
         "color_space": space,
         "stored_as": stored_as(images[key]),
@@ -779,16 +1022,102 @@ def displacement(bl_material, prim, images, scene_dir):
     return mapped
 
 
+def shaping(obj, prim):
+    """Gives the light an emission shader that scales it as UsdLux's ShapingAPI does, and
+    returns what it set. hdEmbree, the reference implementation
+    UsdLux's overview names, scales each sample's emission by the angle θ between the direction
+    from the sampled point on the light to the lit point and the light's -Z axis: by
+    `lerp(|cos θ|^focus, focusTint, 1)` where `focus` is above 0, and by
+    `1 - smoothstep(θ, cone (1 - softness), cone)`, a step at the cone where the two meet. In
+    Cycles' light shader that direction is Incoming, which points back along the ray, toward
+    the lit point it left."""
+    api = UsdLux.ShapingAPI(prim)
+    cone = math.radians(api.GetShapingConeAngleAttr().Get())
+    softness = min(max(api.GetShapingConeSoftnessAttr().Get(), 0.0), 1.0)
+    focus = api.GetShapingFocusAttr().Get()
+    tint = working_color(api.GetShapingFocusTintAttr())
+    for attr in ("inputs:shaping:ies:file", "inputs:shaping:ies:angleScale"):
+        if prim.GetAttribute(attr).HasAuthoredValue():
+            fail(f"{prim.GetPath()}.{attr}: authored, which the script doesn't map")
+    # Blender's lights shine along their -Z, as UsdLux's do, in Blender's world space, which
+    # Incoming is in.
+    axis = obj.matrix_world.to_3x3() @ mathutils.Vector((0.0, 0.0, -1.0))
+    axis = list(axis.normalized())
+    light = obj.data
+    if light.node_tree is None:
+        light.use_nodes = True
+    tree = light.node_tree
+    tree.nodes.clear()
+    emission = tree.nodes.new("ShaderNodeEmission")
+    emission.inputs["Strength"].default_value = 1.0
+    out = tree.nodes.new("ShaderNodeOutputLight")
+    tree.links.new(emission.outputs["Emission"], out.inputs["Surface"])
+    incoming = tree.nodes.new("ShaderNodeNewGeometry").outputs["Incoming"]
+    cos = math_node(tree, "DOT_PRODUCT", incoming, axis)
+    theta = math_node(tree, "ARCCOSINE", cos, vector=False)
+    soft = cone * (1.0 - softness)
+    if cone > soft:
+        t = math_node(
+            tree,
+            "DIVIDE",
+            math_node(tree, "SUBTRACT", theta, soft, vector=False),
+            cone - soft,
+            vector=False,
+        )
+        t = math_node(
+            tree, "MINIMUM", math_node(tree, "MAXIMUM", t, 0.0, vector=False), 1.0, vector=False
+        )
+        # 1 - t² (3 - 2t)
+        step = math_node(
+            tree,
+            "MULTIPLY",
+            math_node(tree, "MULTIPLY", t, t, vector=False),
+            math_node(tree, "MULTIPLY_ADD", t, -2.0, 3.0, vector=False),
+            vector=False,
+        )
+    else:
+        step = math_node(tree, "GREATER_THAN", theta, cone, vector=False)
+    inside = math_node(tree, "SUBTRACT", 1.0, step, vector=False)
+    color = tree.nodes.new("ShaderNodeCombineXYZ")
+    for c in "XYZ":
+        tree.links.new(inside, color.inputs[c])
+    scaled = color.outputs["Vector"]
+    if focus > 0.0:
+        ff = math_node(
+            tree, "POWER", math_node(tree, "ABSOLUTE", cos, vector=False), focus, vector=False
+        )
+        # tint + ff (1 - tint), per channel
+        rest = tree.nodes.new("ShaderNodeCombineXYZ")
+        for c, k in zip("XYZ", tint, strict=True):
+            tree.links.new(
+                math_node(tree, "MULTIPLY_ADD", ff, 1.0 - k, k, vector=False), rest.inputs[c]
+            )
+        scaled = math_node(tree, "MULTIPLY", scaled, rest.outputs["Vector"])
+    tree.links.new(scaled, emission.inputs["Color"])
+    return {
+        "cone": cone,
+        "softness": softness,
+        "focus": focus,
+        "focus_tint": tint,
+        "axis": axis,
+    }
+
+
 def set_light(obj, prim):
     """Gives the light UsdLux's radiance, and returns what it set; see the module's doc."""
     for attr in prim.GetAttributes():
         name = attr.GetName()
-        if attr.HasAuthoredValue() and name.startswith(("inputs:shaping:", "inputs:shadow:")):
+        mapped = name == "inputs:shadow:enable" or name.startswith("inputs:shaping:")
+        if attr.HasAuthoredValue() and name.startswith("inputs:shadow:") and not mapped:
             fail(f"{attr.GetPath()}: authored, which the script doesn't map")
     kinds = {UsdLux.DistantLight: "SUN", UsdLux.RectLight: "AREA", UsdLux.SphereLight: "POINT"}
     kind = next((k for t, k in kinds.items() if prim.IsA(t)), None)
     if kind is None:
         fail(f"{prim.GetPath()}: a {prim.GetTypeName()} light, which the script doesn't map")
+    shaped = prim.HasAPI(UsdLux.ShapingAPI)
+    if obj.type == "LIGHT" and shaped and (kind, obj.data.type) == ("POINT", "SPOT"):
+        # The importer makes a shaped sphere light a spot; shaping() shapes the point light.
+        obj.data.type = "POINT"
     if obj.type != "LIGHT" or obj.data.type != kind:
         fail(f"{prim.GetPath()}: imported as {obj.type} {getattr(obj.data, 'type', '')}")
     light = obj.data
@@ -804,7 +1133,18 @@ def set_light(obj, prim):
         "normalize": assign(light, "normalize", normalize),
         "diffuse_factor": assign(light, "diffuse_factor", api.GetDiffuseAttr().Get()),
         "specular_factor": assign(light, "specular_factor", api.GetSpecularAttr().Get()),
+        # UsdLux's fallback without ShadowAPI is a light that casts shadows.
+        "use_shadow": assign(
+            light, "use_shadow", prim.GetAttribute("inputs:shadow:enable").Get() is not False
+        ),
     }
+    if shaped:
+        if kind == "SUN":
+            fail(f"{prim.GetPath()}: a shaped distant light, which UsdLux doesn't shape")
+        if kind == "AREA":
+            # The importer narrows a shaped rect light's spread; shaping() shapes it.
+            set_["spread"] = assign(light, "spread", math.pi)
+        set_["shaping"] = shaping(obj, prim)
     if kind == "SUN":
         if normalize:
             fail(f"{prim.GetPath()}: a normalized distant light, which the script can't map")
@@ -999,12 +1339,30 @@ def set_mesh(prim, imported, displacements, prototypes):
     return record
 
 
+def check_colors(prim, names):
+    """Fails on a color primvar of the mesh that materials read, of `names`, stated in a space
+    other than the linear Rec.709 the importer converts from. Returns the names it holds."""
+    held = []
+    for name in sorted(names):
+        primvar = UsdGeom.PrimvarsAPI(prim).GetPrimvar(name)
+        if not primvar or not primvar.HasAuthoredValue():
+            continue
+        space = Usd.ColorSpaceAPI.ComputeColorSpaceName(primvar.GetAttr(), None)
+        if space != AUTHORED_SPACE:
+            fail(f"{primvar.GetAttr().GetPath()}: a color in {space!r}, not {AUTHORED_SPACE}")
+        held.append(name)
+    return held
+
+
 class OrrImport(bpy.types.USDHook):
     """Sets what Blender's USD importer reads otherwise than orr; see the module's doc."""
 
     bl_idname = "orr_import"
     bl_label = "orr reference"
     built = None
+    # The scene header's uv set 1, and the color primvars materials read.
+    uv1 = None
+    colors = None
     # Whether ready() has registered it.
     registered = False
 
@@ -1025,6 +1383,7 @@ class OrrImport(bpy.types.USDHook):
         if UsdGeom.GetStageMetersPerUnit(stage) != 1.0:
             fail(f"{stage.GetRootLayer().identifier}: metersPerUnit isn't 1")
         built = {"materials": {}, "lights": {}, "meshes": {}, "world": None, "ids": ids}
+        OrrImport.colors = set()
         images = {}
         defaults = None
         meshes, prototypes = [], []
@@ -1076,6 +1435,8 @@ class OrrImport(bpy.types.USDHook):
             built["meshes"][str(prim.GetPath())] = set_mesh(
                 prim, imported, displacements, prototypes
             )
+            if colors := check_colors(prim, OrrImport.colors):
+                built["meshes"][str(prim.GetPath())]["colors"] = colors
         OrrImport.built = built
         return True
 
@@ -1107,12 +1468,16 @@ def camera_record(obj):
         "shift": [data.shift_x, data.shift_y],
         "clip": [data.clip_start, data.clip_end],
         "dof": data.dof.use_dof,
+        "f_stop": data.dof.aperture_fstop,
+        "focus_distance": data.dof.focus_distance,
+        "aperture": [data.dof.aperture_blades, data.dof.aperture_ratio],
         "matrix": [list(row) for row in obj.matrix_world],
     }
 
 
-def build(path, cameras, extent, spp, device):
+def build(path, cameras, header, device):
     """Blender's scene for the USD scene, and what the script set in it."""
+    extent, spp = header["extent"], header["render"]["spp"]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.wm.set_working_color_space(convert_colors=False, working_space=WORKING_SPACE)
     if bpy.data.colorspace.working_space != WORKING_SPACE:
@@ -1127,6 +1492,7 @@ def build(path, cameras, extent, spp, device):
     background.inputs["Strength"].default_value = 0.0
 
     OrrImport.built = None
+    OrrImport.uv1 = header["uv1"]
     result = bpy.ops.wm.usd_import(filepath=str(path), import_subdivision=True)
     built = OrrImport.built
     if result != {"FINISHED"} or built is None:
@@ -1232,9 +1598,7 @@ def prepare(scene_path, device):
     stage, cameras, header = lint(scene_path)
     if header["render"] is None:
         return header, None, None, None
-    scene, built, objects = build(
-        scene_path, cameras, header["extent"], header["render"]["spp"], device
-    )
+    scene, built, objects = build(scene_path, cameras, header, device)
     paths = {name: str(camera.GetPath()) for name, camera in cameras.items()}
     prepared = {"stage": stage, "scene": scene, "objects": objects, "cameras": paths}
     return header, prepared, built, render_key(scene_path, header, built)

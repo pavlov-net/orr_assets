@@ -1,0 +1,132 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S05"
+            string[] tags = ["quick", "lights"]
+            int[] extent = [256, 256]
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary center = {
+                    int[] rect = [62, 129, 68, 135]
+                    double[] expect = [5.467569, 5.477264, 5.506349]
+                }
+                dictionary soft = {
+                    int[] rect = [57, 143, 63, 149]
+                    double[] expect = [1.741739, 1.831704, 2.101598]
+                }
+                dictionary past = {
+                    int[] rect = [52, 155, 58, 161]
+                    double[] expect = [0, 0, 0]
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S05: three lights shaped by UsdLux's ShapingAPI over a Lambert floor, each lighting a pool of its own; the point light's probes are closed forms.
+Left, a point light (SphereLight treatAsPoint) with a 30 degree cone of softness 0.4 and a focus of 3 tinted (0.2, 0.4, 1); middle, a 0.15 m sphere light with a 35 degree cone of softness 0.2; right, a 0.5 x 0.3 m rect light with a 45 degree cone of softness 1 and a focus of 1 tinted (1, 0.5, 0.2). All shine down along their -Z.
+Shaping follows hdEmbree, the reference implementation UsdLux's overview names (lightSamplers.cpp): emission toward a point at angle θ off the axis is scaled by lerp(cos^focus θ, focusTint, 1) and by 1 - smoothstep(θ; cone (1 - softness), cone). The probes under the point light (at its axis, in the soft band at 24 degrees and past the cone at 38 degrees) read (0.8/π) E with E = I shaping(θ) cosθ / d², I = L π r², averaged over the probe's pixels; no point of the other two lights reaches them within its cone."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.5
+        float horizontalAperture = 0.6
+        float verticalAperture = 0.6
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.8209052, -0.5710645, 0), (0, 0.5710645, 0.8209052, 0), (0, 3.2, 4, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.8, 0.8, 0.8)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+
+    def SphereLight "Point" (
+        prepend apiSchemas = ["ShapingAPI"]
+    )
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 4000
+        bool inputs:normalize = 0
+        float inputs:radius = 0.05
+        float inputs:shaping:cone:angle = 30
+        float inputs:shaping:cone:softness = 0.4
+        float inputs:shaping:focus = 3
+        color3f inputs:shaping:focusTint = (0.2, 0.4, 1)
+        bool treatAsPoint = 1
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (-1.6, 1.2, -0.4, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def SphereLight "Sphere" (
+        prepend apiSchemas = ["ShapingAPI"]
+    )
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 400
+        bool inputs:normalize = 0
+        float inputs:radius = 0.15
+        float inputs:shaping:cone:angle = 35
+        float inputs:shaping:cone:softness = 0.2
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 1.2, -1.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def RectLight "Rect" (
+        prepend apiSchemas = ["ShapingAPI"]
+    )
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:height = 0.3
+        float inputs:intensity = 60
+        bool inputs:normalize = 0
+        float inputs:shaping:cone:angle = 45
+        float inputs:shaping:cone:softness = 1
+        float inputs:shaping:focus = 1
+        color3f inputs:shaping:focusTint = (1, 0.5, 0.2)
+        float inputs:width = 0.5
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (1.6, 1.2, -0.4, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-20, 0, -20), (20, 0, 20)]
+        int[] faceVertexCounts = [
+            3, 3
+        ]
+        int[] faceVertexIndices = [
+            0, 1, 2, 0, 2, 3
+        ]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [
+            (-20, 0, 20), (20, 0, 20), (20, 0, -20), (-20, 0, -20)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+}

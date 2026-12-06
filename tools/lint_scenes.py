@@ -122,7 +122,17 @@ def read_header(path):
             raise SceneError(f"{what}: expect is not 1 or 3 finite numbers")
         expect = [float(v) for v in values]
         regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "render": render, "regions": regions, "shot": shot}
+    uv1 = header.get("uv1")
+    if uv1 is not None and (not isinstance(uv1, str) or not Sdf.Path.IsValidIdentifier(uv1)):
+        raise SceneError(f"{scene_id}: uv1 is not a primvar name")
+    return {
+        "id": scene_id,
+        "extent": extent,
+        "render": render,
+        "regions": regions,
+        "shot": shot,
+        "uv1": uv1,
+    }
 
 
 def read_shot(scene_id, shot, render):

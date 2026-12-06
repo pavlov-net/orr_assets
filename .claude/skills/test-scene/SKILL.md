@@ -26,6 +26,8 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
   PointInstancers. Derive each `rect` and `expect` by ray casting and closed form, write the
   derivation in the `doc`, and derive them again whenever a camera, light or object moves.
 - `gates` belong to orr. Override one only with the reason.
+- `uv1` names the primvar of a mesh's second uv set, which MaterialX nodes read at `index` 1. Set
+  it only where a material reads one.
 
 ## Stage
 
