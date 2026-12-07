@@ -9,10 +9,11 @@ A scene's test data is in its layer header, under `customLayerData`'s `orr` dict
 the settings every renderer's references take) or `furnace` (a radiance every pixel reads,
 which needs no rendered reference, so the script skips it), and optional `regions`: one
 dictionary per region, named as an identifier, with `rect` [x0, y0, x1, y1] in pixels
-(top-left origin, half-open) and `expect`, a closed-form value of 1 or 3 numbers. Optional
-`gates` belong to orr and the script ignores them. A still scene has one camera, and a shot the
-cameras its header names. The script renders nothing until every scene passes
-tools/lint_scenes.py's checks.
+(top-left origin, half-open) and `expect`, a closed-form value of 1 or 3 numbers. An optional
+`uv1` names the primvar of a mesh's second uv set, which MaterialX names by `index` 1 as `st`
+is the first's; without it a mesh has one. Optional `gates` belong to orr and the script
+ignores them. A still scene has one camera, and a shot the cameras its header names. The script
+renders nothing until every scene passes tools/lint_scenes.py's checks.
 
 A scene with `render` settings may be a temporal shot, with a `shot` dictionary that orr's
 module `tests/src/render/shot.rs` describes. Its reference is one per frame its `references`

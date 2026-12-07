@@ -1,0 +1,170 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S05"
+            string[] tags = ["quick", "lights"]
+            int[] extent = [256, 256]
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+            }
+            dictionary regions = {
+                dictionary near = {
+                    int[] rect = [172, 196, 180, 204]
+                    double[] expect = [0.2306188, 0.1883123, 0.1003726]
+                }
+                dictionary mid = {
+                    int[] rect = [176, 146, 184, 154]
+                    double[] expect = [0.2263105, 0.224482, 0.1283264]
+                }
+                dictionary far = {
+                    int[] rect = [161, 106, 169, 114]
+                    double[] expect = [0.1064341, 0.1161142, 0.1051685]
+                }
+                dictionary edge = {
+                    int[] rect = [216, 166, 224, 174]
+                    double[] expect = [0.1418836, 0.1293691, 0.07191687]
+                }
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S05: three lights that cast no shadows (ShadowAPI inputs:shadow:enable = 0) and one that does, all left of a black wall over a Lambert floor; floor probes right of the wall are closed forms.
+A point light (SphereLight treatAsPoint, orange), a 0.1 m sphere light (green) and a 0.4 m rect light facing down (violet) cast no shadow; a white point light casts the wall's. Every probe lies where the wall hides all four lights, so it reads the three unshadowed lights alone: the floor's radiance (0.8/π) E, with E each point light's I cosθ / d² (I = L π r², the radiance of the sphere it stands for), the sphere light's π L (r/d)² cosθ, and the rect light's Lambert's polygon formula, averaged over the probe's pixels."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.5
+        float horizontalAperture = 0.5
+        float verticalAperture = 0.5
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9344877, -0.3559953, 0), (0, 0.3559953, 0.9344877, 0), (0, 1.6, 3, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.8, 0.8, 0.8)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Black"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Black/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+    }
+
+    def SphereLight "Point" (
+        prepend apiSchemas = ["ShadowAPI"]
+    )
+    {
+        color3f inputs:color = (1, 0.5, 0.25)
+        float inputs:intensity = 1000
+        bool inputs:normalize = 0
+        float inputs:radius = 0.05
+        bool inputs:shadow:enable = 0
+        bool treatAsPoint = 1
+        double3 xformOp:translate = (-1.2, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def SphereLight "Sphere" (
+        prepend apiSchemas = ["ShadowAPI"]
+    )
+    {
+        color3f inputs:color = (0.25, 1, 0.5)
+        float inputs:intensity = 200
+        bool inputs:normalize = 0
+        float inputs:radius = 0.1
+        bool inputs:shadow:enable = 0
+        double3 xformOp:translate = (-1.2, 0.8, -0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def SphereLight "Shadowed"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 1000
+        bool inputs:normalize = 0
+        float inputs:radius = 0.05
+        bool treatAsPoint = 1
+        double3 xformOp:translate = (-1.2, 1, -1.6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def RectLight "Rect" (
+        prepend apiSchemas = ["ShadowAPI"]
+    )
+    {
+        color3f inputs:color = (0.5, 0.25, 1)
+        float inputs:height = 0.4
+        float inputs:intensity = 20
+        bool inputs:normalize = 0
+        bool inputs:shadow:enable = 0
+        float inputs:width = 0.4
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (-1, 1.2, -2.2, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-20, 0, -20), (20, 0, 20)]
+        int[] faceVertexCounts = [
+            3, 3
+        ]
+        int[] faceVertexIndices = [
+            0, 1, 2, 0, 2, 3
+        ]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [
+            (-20, 0, 20), (20, 0, 20), (20, 0, -20), (-20, 0, -20)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+    def Mesh "Wall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.02, 0.001, -4), (0.02, 1.5, 1)]
+        int[] faceVertexCounts = [
+            3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
+        ]
+        int[] faceVertexIndices = [
+            0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2,
+            6, 1, 6, 5
+        ]
+        rel material:binding = </World/Looks/Black>
+        point3f[] points = [
+            (-0.02, 0.001, -4), (0.02, 0.001, -4), (0.02, 1.5, -4), (-0.02, 1.5, -4), (-0.02, 0.001, 1), (0.02, 0.001, 1),
+            (0.02, 1.5, 1), (-0.02, 1.5, 1)
+        ]
+        uniform token subdivisionScheme = "none"
+    }
+}
