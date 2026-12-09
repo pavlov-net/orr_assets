@@ -9,8 +9,9 @@ A scene passes when:
 - it has one camera, or for a shot the cameras its header names, each with an aperture of the
   extent's aspect and no exposure authored, and each light a shot's events scale is a UsdLux
   light other than a dome;
-- a shot runs at 60 time codes a second, as its layer states, and what it samples over time stays still outside the
-  motions its events declare, and is a PointInstancer's, which orr cooks to moving instances;
+- a shot gives each event the still frames orr judges it over, runs at 60 time codes a second,
+  as its layer states, and what it samples over time stays still outside the motions its events
+  declare, and is a PointInstancer's, which orr cooks to moving instances;
 - every color states its color space, as Karma reads a color without one as its rendering space
   where USD and orr read it as linear Rec.709;
 - every prim that binds a material applies MaterialBindingAPI, without which Karma ignores the
@@ -37,6 +38,10 @@ REPO = Path(__file__).resolve().parent.parent
 SCENES = REPO / "scenes" / "tests"
 # The space USD takes a color without a color space to be in.
 AUTHORED_SPACE = "lin_rec709_scene"
+
+
+# The frames in each of the windows orr judges a shot's event over.
+WINDOW = 16
 
 
 class SceneError(Exception):
@@ -117,12 +122,21 @@ def read_header(path):
             raise SceneError(f"{what}: expect is not 1 or 3 finite numbers")
         expect = [float(v) for v in values]
         regions.append({"name": name, "rect": rect, "expect": expect})
-    return {"id": scene_id, "extent": extent, "render": render, "regions": regions, "shot": shot}
+    uv1 = header.get("uv1")
+    if uv1 is not None and (not isinstance(uv1, str) or not Sdf.Path.IsValidIdentifier(uv1)):
+        raise SceneError(f"{scene_id}: uv1 is not a primvar name")
+    return {
+        "id": scene_id,
+        "extent": extent,
+        "render": render,
+        "regions": regions,
+        "shot": shot,
+        "uv1": uv1,
+    }
 
 
 def read_shot(scene_id, shot, render):
-    """A shot's `shot` dictionary, its events in frame order; None for a still scene. orr checks
-    the frames each event needs around it."""
+    """A shot's `shot` dictionary, its events in frame order; None for a still scene."""
     if shot is None:
         return None
     what = f"{scene_id} shot"
@@ -186,6 +200,20 @@ def read_shot(scene_id, shot, render):
             }
         )
     events.sort(key=lambda e: e["frame"])
+    # orr's tests/src/render/shot.rs judges each event over a still window before it and, once
+    # it has played out, a recovery window and a settled one before the next event or the end.
+    still_from = 0
+    for e, after in zip(events, events[1:] + [None]):
+        end = e["until"] if e["until"] is not None else e["frame"]
+        if e["frame"] < still_from + WINDOW:
+            raise SceneError(
+                f"{what} event {e['name']}: fewer than {WINDOW} still frames before it"
+            )
+        if end + 1 + 2 * WINDOW > (frames if after is None else after["frame"]):
+            raise SceneError(
+                f"{what} event {e['name']}: fewer than {2 * WINDOW} frames after its last change"
+            )
+        still_from = end + 1
     shot = {"frames": frames, "camera": camera, "references": references, "events": events}
     # Every frame is judged against a reference: one within a motion against its own, a still
     # frame against a listed still frame of its state.
