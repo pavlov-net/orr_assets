@@ -47,7 +47,10 @@ hook:
   BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`, `roughness`,
   `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above 0, from a
   value or a `UsdUVTexture` channel's `scale * t + bias`, whose `st` may pass through a
-  `UsdTransform2d`;
+  `UsdTransform2d`. Cycles emits from both sides of a surface, where an OpenPBR surface that
+  isn't thin-walled bounds an interior and emits nothing from that side, as orr and the spec
+  have it, so the script gives such a material's emission to front faces only, on a
+  `doubleSided` mesh too, where orr emits from both sides;
 - meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
   orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
   script shades those flat. A cube of 8 shared points would otherwise refract like a lens. A
@@ -740,6 +743,16 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             mapped[socket.name] = assign(socket, "default_value", float(value) * scale)
         else:
             fail(f"{what}: a {socket.type} socket, which the script doesn't set")
+    luminance = bsdf.inputs[socket_name("emission_luminance")]
+    thin = bsdf.inputs[socket_name("geometry_thin_walled")].default_value
+    if not thin and (luminance.is_linked or luminance.default_value != 0.0):
+        # Cycles' emission leaves both sides; a surface that isn't thin-walled bounds an
+        # interior, whose side emits nothing.
+        backfacing = tree.nodes.new("ShaderNodeNewGeometry").outputs["Backfacing"]
+        front = math_node(tree, "SUBTRACT", 1.0, backfacing, vector=False)
+        source = luminance.links[0].from_socket if luminance.is_linked else luminance.default_value
+        tree.links.new(math_node(tree, "MULTIPLY", source, front, vector=False), luminance)
+        mapped["front_emission"] = True
     return mapped
 
 
