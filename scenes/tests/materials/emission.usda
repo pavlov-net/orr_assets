@@ -18,7 +18,7 @@
         }
     }
     defaultPrim = "World"
-    doc = """S02: surfaces that emit by OpenPBR's emission inputs light a Lambert floor, with no UsdLux light. Left, a black panel that emits alone (emission_luminance 8, emission_color (1, 0.6, 0.3)); middle, a sphere of white diffuse that emits too, and so lights and is lit; right, a black panel emitting under a clear coat of IOR 1.5 tinted (0.6, 0.8, 1), which its light passes through.
+    doc = """S02: surfaces that emit by OpenPBR's emission inputs light a Lambert floor, with no UsdLux light. Left, a black panel that emits alone (emission_luminance 8, emission_color (1, 0.6, 0.3)); middle, a sphere of white diffuse that emits too, and so lights and is lit; right, a black panel emitting under a clear, untinted coat of IOR 1.5, which its light passes through. The coat is untinted because OpenPBR's coat_color is the square of the transmittance of light that crosses the coat twice, and emission crosses it once, which Cycles tints by coat_color itself.
 The probe on the left panel is a closed form: a surface of no base and no specular reflects nothing, so it reads its emission, emission_luminance times emission_color in nits."""
     metersPerUnit = 1
     upAxis = "Y"
@@ -94,7 +94,6 @@ def Xform "World" (
             {
                 uniform token info:id = "ND_open_pbr_surface_surfaceshader"
                 float inputs:base_weight = 0
-                color3f inputs:coat_color = (0.6, 0.8, 1)
                 float inputs:coat_ior = 1.5
                 float inputs:coat_roughness = 0
                 float inputs:coat_weight = 1
