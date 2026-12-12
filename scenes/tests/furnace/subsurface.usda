@@ -27,7 +27,7 @@
         }
     }
     defaultPrim = "World"
-    doc = """S01: white subsurface spheres in a white dome of radiance 1: default specular; specular roughness 0.9 with subsurface_radius 4; under a white coat; and scatter anisotropy 0.8 with mean free paths of 20 cm, half the sphere's radius. OpenPBR defines subsurface_color as the share of the light entering the surface that comes back out and lists subsurface_color 1 among its white furnace tests, so every pixel is 1. Each region is a 58 pixel square around its sphere's center, inside the silhouette by ray casting."""
+    doc = """S01: white subsurface spheres in a white dome of radiance 1: default specular; specular roughness 0.9; under a white coat; and scatter anisotropy 0.8 with radius_scale 1. All take subsurface_radius 20, mean free paths of 20 cm (5 cm in blue under the default radius_scale) in spheres of radius 40 cm, so walks without absorption leave in tens of steps. OpenPBR defines subsurface_color as the share of the light entering the surface that comes back out and lists subsurface_color 1 among its white furnace tests, so every pixel is 1. Each region is a 58 pixel square around its sphere's center, inside the silhouette by ray casting."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -58,6 +58,7 @@ def Xform "World" (
             {
                 uniform token info:id = "ND_open_pbr_surface_surfaceshader"
                 color3f inputs:subsurface_color = (1, 1, 1)
+                float inputs:subsurface_radius = 20
                 float inputs:subsurface_weight = 1
                 token outputs:out
             }
@@ -72,7 +73,7 @@ def Xform "World" (
                 uniform token info:id = "ND_open_pbr_surface_surfaceshader"
                 float inputs:specular_roughness = 0.9
                 color3f inputs:subsurface_color = (1, 1, 1)
-                float inputs:subsurface_radius = 4
+                float inputs:subsurface_radius = 20
                 float inputs:subsurface_weight = 1
                 token outputs:out
             }
@@ -89,6 +90,7 @@ def Xform "World" (
                 float inputs:coat_roughness = 0.2
                 float inputs:coat_weight = 1
                 color3f inputs:subsurface_color = (1, 1, 1)
+                float inputs:subsurface_radius = 20
                 float inputs:subsurface_weight = 1
                 token outputs:out
             }
