@@ -58,6 +58,11 @@ hook:
   modifier, which Cycles evaluates on its limit surface with limit normals, as UsdGeom has it.
   The importer stores a crease's sharpness s as the crease sqrt(s / 10), which Cycles reads back
   as 10 times that, not s, so only infinitely sharp (10) creases and corners come through;
+- curves: Cycles joins a curve's control points as they stand, whatever its type and basis, so
+  the script draws a scene's curves with straight round segments, as orr traces strands, and
+  fails on BasisCurves that aren't linear, whose control points aren't on the curve. The
+  importer reads no material bindings of curves, and takes widths of one per curve as one per
+  point, so the script sets the material each prim binds and fails on such widths;
 - displacement: the importer reads no MaterialX, so the script gives a material Cycles' true
   displacement from its `ND_displacement_float` or `ND_displacement_vector3` (`displacement` a
   value, or an `image_float` or `image_vector3` read as data, times `scale`), or from its
@@ -175,6 +180,8 @@ NORMAL_ATTRIBUTE = "orr_displacement_normal"
 # instance, this long in the mesh's space, which is under a pixel wherever a scene puts one.
 DICING_PIXELS = 0.25
 DICING_LENGTH = 0.002
+# Cycles' shape for a scene's curves: round tubes, straight between the control points.
+CURVE_SHAPE = "THICK_LINEAR"
 DEVICES = ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI", "CPU")
 # MaterialX's texture color spaces, as Blender's OCIO config names them.
 TEXTURE_SPACES = {
@@ -1352,8 +1359,38 @@ def set_mesh(prim, imported, displacements, prototypes):
     return record
 
 
+def bound_material(bindable):
+    """The path of the material a prim or GeomSubset binds, None without one."""
+    material, _ = UsdShade.MaterialBindingAPI(bindable).ComputeBoundMaterial()
+    return str(material.GetPath()) if material else None
+
+
+def set_curves(prim, imported, materials):
+    """Has Cycles draw the scene's curves as round tubes with straight segments, and the prim's
+    with its material, of `materials` by path; see the module's doc. Returns the prim's record.
+    `imported` finds the object the importer made of a prim."""
+    curves = UsdGeom.BasisCurves(prim)
+    kind, wrap = curves.GetTypeAttr().Get(), curves.GetWrapAttr().Get()
+    if (kind, wrap) != (UsdGeom.Tokens.linear, UsdGeom.Tokens.nonperiodic):
+        fail(f"{prim.GetPath()}: {wrap} {kind} curves, where Cycles draws open linear ones")
+    if not curves.GetWidthsAttr().HasAuthoredValue():
+        fail(f"{prim.GetPath()}: curves without widths")
+    if curves.GetWidthsInterpolation() == UsdGeom.Tokens.uniform:
+        fail(f"{prim.GetPath()}: a width per curve, which the importer reads as one per point")
+    path = bound_material(prim)
+    if path is None:
+        fail(f"{prim.GetPath()}: curves without a material")
+    obj = imported(prim, bpy.types.Object)
+    if obj.type != "CURVES":
+        fail(f"{prim.GetPath()}: imported as {obj.type}")
+    obj.data.materials.clear()
+    obj.data.materials.append(materials[path])
+    shape = assign(bpy.context.scene.cycles_curves, "shape", CURVE_SHAPE)
+    return {"material": path, "shape": shape}
+
+
 def check_colors(prim, names):
-    """Fails on a color primvar of the mesh that materials read, of `names`, stated in a space
+    """Fails on a color primvar of the prim that materials read, of `names`, stated in a space
     other than the linear Rec.709 the importer converts from. Returns the names it holds."""
     held = []
     for name in sorted(names):
@@ -1400,7 +1437,11 @@ class OrrImport(bpy.types.USDHook):
         images = {}
         defaults = None
         meshes, prototypes = [], []
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        prims = list(Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()))
+        curves = [p for p in prims if p.IsA(UsdGeom.BasisCurves) and drawn(p)]
+        # Blender's materials for those, by path.
+        on_curves = dict.fromkeys(bound_material(p) for p in curves)
+        for prim in prims:
             path = str(prim.GetPath())
             if prim.IsInstanceProxy() and (
                 prim.IsA(UsdShade.Material) or prim.HasAPI(UsdLux.LightAPI)
@@ -1413,8 +1454,11 @@ class OrrImport(bpy.types.USDHook):
                 make = makers.get(shader.GetIdAttr().Get()) if shader else None
                 if make is None:
                     fail(f"{path}: a surface that isn't {OPEN_PBR} or {PREVIEW}")
-                # The importer makes only the materials something binds.
+                # The importer makes only the materials something other than curves binds.
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
+                if path in on_curves:
+                    materials = materials or [bpy.data.materials.new(prim.GetName())]
+                    on_curves[path] = materials[0]
                 if materials:
                     defaults = defaults or open_pbr_defaults()
                     built["materials"][path] = make(
@@ -1440,8 +1484,7 @@ class OrrImport(bpy.types.USDHook):
             # Each binding's faces, None for the mesh's own, and its displacement record.
             displacements = []
             for bindable in [prim, *subsets]:
-                material, _ = UsdShade.MaterialBindingAPI(bindable).ComputeBoundMaterial()
-                path = str(material.GetPath()) if material else None
+                path = bound_material(bindable)
                 faces = None if bindable == prim else bindable.GetIndicesAttr().Get() or []
                 record = built["materials"].get(path, {}).get("displacement")
                 displacements.append((faces, record))
@@ -1450,6 +1493,11 @@ class OrrImport(bpy.types.USDHook):
             )
             if colors := check_colors(prim, OrrImport.colors):
                 built["meshes"][str(prim.GetPath())]["colors"] = colors
+        for prim in curves:
+            record = set_curves(prim, imported, on_curves)
+            if colors := check_colors(prim, OrrImport.colors):
+                record["colors"] = colors
+            built.setdefault("curves", {})[str(prim.GetPath())] = record
         OrrImport.built = built
         return True
 

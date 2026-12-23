@@ -26,6 +26,8 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
   PointInstancers. Derive each `rect` and `expect` by ray casting and closed form, write the
   derivation in the `doc`, and derive them again whenever a camera, light or object moves.
 - `gates` belong to orr. Override one only with the reason.
+- `min_frames` is the least frames orr renders for each mean. Set it where the frames of a quick run
+  leave a scene too noisy to judge, rather than loosening a gate.
 - `uv1` names the primvar of a mesh's second uv set, which MaterialX nodes read at `index` 1. Set
   it only where a material reads one.
 
@@ -49,6 +51,12 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
   shade it smooth.
 - Surfaces that only meet don't share a plane: a cube on a floor stands 1 mm above it.
 - A prim that binds a material applies `MaterialBindingAPI`.
+
+## Curves
+
+- `BasisCurves` are `linear` and `nonperiodic`, bind a material, and give `widths` per point.
+  Cycles draws straight tubes between a curve's control points, which lie on the curve only where
+  it is linear, and Blender's importer reads a width per curve as one per point.
 
 ## Materials
 

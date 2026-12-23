@@ -1,0 +1,186 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S19"
+            string[] tags = ["quick", "geometry"]
+            int[] extent = [256, 256]
+            int min_frames = 256
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S19: strands, drawn as round tubes along BasisCurves' segments with spheres at their joints and ends, standing on a gray floor under a sun and a dim sky, which they shadow and occlude.
+Tuft is 16 strands rooted in a 4 x 4 grid of 0.12 m spacing about (-0.65, 0, 0). Point k of a strand's 5 stands 1.1 k / 4 m high, and as far from the tuft's axis as the strand's root scaled by 1 + 1.6 (k / 4)^2. Its widths fall from 30 mm at the root to 4 mm at the tip, one per point, so a strand goes from some 3 pixels wide to a third of one.
+Bends is 3 thicker strands, each of one width, colored by a displayColor per curve: a blue square hook 80 mm wide, whose joints and free end show their round caps, a yellow zigzag 40 mm wide that leans back, and a red one 20 mm wide near the floor in front of them. A quick run's frames leave the sun's glints off the strands onto the floor too noisy to judge, so the scene asks for more. The curves are linear because Cycles draws other bases from their control points as they stand. No closed form."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.4
+        float horizontalAperture = 0.36
+        float verticalAperture = 0.36
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9885299, -0.1510254, 0), (0, 0.1510254, 0.9885299, 0), (0, 0.95, 3.2, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.5, 0.5, 0.5)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Tuft"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Tuft/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.3, 0.14, 0.05)
+                float inputs:specular_roughness = 0.4
+                token outputs:out
+            }
+        }
+
+        def Material "Bends"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Bends/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Bends/Color.outputs:out>
+                float inputs:specular_roughness = 0.25
+                token outputs:out
+            }
+
+            def Shader "Color"
+            {
+                uniform token info:id = "ND_geompropvalue_color3"
+                string inputs:geomprop = "displayColor"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 5
+        float inputs:intensity = 525.5824584960938
+        bool inputs:normalize = 0
+        float3 xformOp:rotateXYZ = (-40, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.25
+        token inputs:texture:format = "latlong"
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-20, 0, -20), (20, 0, 20)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [(-20, 0, 20), (20, 0, 20), (20, 0, -20), (-20, 0, -20)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def BasisCurves "Tuft" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] curveVertexCounts = [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+        float3[] extent = [(-1.12, -0.015, -0.47), (-0.18, 1.102, 0.47)]
+        rel material:binding = </World/Looks/Tuft>
+        point3f[] points = [
+            (-0.83, 0, -0.18), (-0.848, 0.275, -0.198), (-0.902, 0.55, -0.252), (-0.992, 0.825, -0.342), (-1.118, 1.1, -0.468),
+            (-0.71, 0, -0.18), (-0.716, 0.275, -0.198), (-0.734, 0.55, -0.252), (-0.764, 0.825, -0.342), (-0.806, 1.1, -0.468),
+            (-0.59, 0, -0.18), (-0.584, 0.275, -0.198), (-0.566, 0.55, -0.252), (-0.536, 0.825, -0.342), (-0.494, 1.1, -0.468),
+            (-0.47, 0, -0.18), (-0.452, 0.275, -0.198), (-0.398, 0.55, -0.252), (-0.308, 0.825, -0.342), (-0.182, 1.1, -0.468),
+            (-0.83, 0, -0.06), (-0.848, 0.275, -0.066), (-0.902, 0.55, -0.084), (-0.992, 0.825, -0.114), (-1.118, 1.1, -0.156),
+            (-0.71, 0, -0.06), (-0.716, 0.275, -0.066), (-0.734, 0.55, -0.084), (-0.764, 0.825, -0.114), (-0.806, 1.1, -0.156),
+            (-0.59, 0, -0.06), (-0.584, 0.275, -0.066), (-0.566, 0.55, -0.084), (-0.536, 0.825, -0.114), (-0.494, 1.1, -0.156),
+            (-0.47, 0, -0.06), (-0.452, 0.275, -0.066), (-0.398, 0.55, -0.084), (-0.308, 0.825, -0.114), (-0.182, 1.1, -0.156),
+            (-0.83, 0, 0.06), (-0.848, 0.275, 0.066), (-0.902, 0.55, 0.084), (-0.992, 0.825, 0.114), (-1.118, 1.1, 0.156),
+            (-0.71, 0, 0.06), (-0.716, 0.275, 0.066), (-0.734, 0.55, 0.084), (-0.764, 0.825, 0.114), (-0.806, 1.1, 0.156),
+            (-0.59, 0, 0.06), (-0.584, 0.275, 0.066), (-0.566, 0.55, 0.084), (-0.536, 0.825, 0.114), (-0.494, 1.1, 0.156),
+            (-0.47, 0, 0.06), (-0.452, 0.275, 0.066), (-0.398, 0.55, 0.084), (-0.308, 0.825, 0.114), (-0.182, 1.1, 0.156),
+            (-0.83, 0, 0.18), (-0.848, 0.275, 0.198), (-0.902, 0.55, 0.252), (-0.992, 0.825, 0.342), (-1.118, 1.1, 0.468),
+            (-0.71, 0, 0.18), (-0.716, 0.275, 0.198), (-0.734, 0.55, 0.252), (-0.764, 0.825, 0.342), (-0.806, 1.1, 0.468),
+            (-0.59, 0, 0.18), (-0.584, 0.275, 0.198), (-0.566, 0.55, 0.252), (-0.536, 0.825, 0.342), (-0.494, 1.1, 0.468),
+            (-0.47, 0, 0.18), (-0.452, 0.275, 0.198), (-0.398, 0.55, 0.252), (-0.308, 0.825, 0.342), (-0.182, 1.1, 0.468)
+        ]
+        uniform token type = "linear"
+        float[] widths = [
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004,
+            0.03, 0.0235, 0.017, 0.0105, 0.004
+        ] (
+            interpolation = "vertex"
+        )
+    }
+
+    def BasisCurves "Bends" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] curveVertexCounts = [4, 5, 4]
+        float3[] extent = [(0.16, -0.04, -0.22), (1.06, 1.12, 0.61)]
+        rel material:binding = </World/Looks/Bends>
+        point3f[] points = [
+            (0.2, 0, 0), (0.2, 0.9, 0), (0.5, 0.9, 0), (0.5, 0.35, 0),
+            (0.8, 0, 0.2), (0.95, 0.3, 0.1), (0.75, 0.55, 0), (1, 0.8, -0.1), (0.8, 1.1, -0.2),
+            (0.3, 0, 0.5), (0.5, 0.25, 0.6), (0.7, 0.08, 0.5), (1.05, 0.3, 0.55)
+        ]
+        color3f[] primvars:displayColor = [(0.05, 0.25, 0.6), (0.6, 0.5, 0.1), (0.6, 0.08, 0.06)] (
+            interpolation = "uniform"
+        )
+        uniform token type = "linear"
+        float[] widths = [0.08, 0.08, 0.08, 0.08, 0.04, 0.04, 0.04, 0.04, 0.04, 0.02, 0.02, 0.02, 0.02] (
+            interpolation = "vertex"
+        )
+    }
+}
