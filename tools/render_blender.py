@@ -50,7 +50,11 @@ hook:
   `UsdTransform2d`. Cycles emits from both sides of a surface, where an OpenPBR surface that
   isn't thin-walled bounds an interior and emits nothing from that side, as orr and the spec
   have it, so the script gives such a material's emission to front faces only, on a
-  `doubleSided` mesh too, where orr emits from both sides;
+  `doubleSided` mesh too, where orr emits from both sides. A MaterialX `surface` of a
+  `chiang_hair_bsdf` becomes a Principled Hair BSDF of Chiang et al.'s model, which has no
+  tints: its lobes' roughness from one `chiang_hair_roughness` and its absorption from the color,
+  a value or a color primvar, of a `chiang_hair_absorption_from_color` with the same azimuthal
+  roughness;
 - meshes: the importer shades a mesh without authored normals smooth, where Hydra Storm and
   orr shade a polygonal one (`subdivisionScheme` none or bilinear) by its face normals, so the
   script shades those flat. A cube of 8 shared points would otherwise refract like a lens. A
@@ -167,6 +171,10 @@ TANGENT = "ND_tangent_vector3"
 BITANGENT = "ND_bitangent_vector3"
 ROTATE3D = "ND_rotate3d_vector3"
 PRIMVAR_COLOR = "ND_geompropvalue_color3"
+SURFACE = "ND_surface"
+HAIR = "ND_chiang_hair_bsdf"
+HAIR_ROUGHNESS = "ND_chiang_hair_roughness"
+HAIR_COLOR = "ND_chiang_hair_absorption_from_color"
 PREVIEW = "UsdPreviewSurface"
 UV_TEXTURE = "UsdUVTexture"
 PRIMVAR_UV = "UsdPrimvarReader_float2"
@@ -326,6 +334,14 @@ def producer(usd_input):
     if len(attrs) != 1 or not UsdShade.Output.IsOutput(attrs[0]):
         fail(f"{usd_input.GetAttr().GetPath()}: not connected to one shader output")
     return UsdShade.Shader(attrs[0].GetPrim())
+
+
+def producer_of(usd_input, kind):
+    """The shader whose output an input reads, which must be a `kind`."""
+    source = producer(usd_input)
+    if source.GetIdAttr().Get() != kind:
+        fail(f"{usd_input.GetAttr().GetPath()}: from {source.GetIdAttr().Get()}, not {kind}")
+    return source
 
 
 def ocio_config():
@@ -504,9 +520,7 @@ def rotated_uv(tree, uv, degrees):
 def texcoord(tree, usd_input):
     """The UV Map node a MaterialX image reads its coordinates from, for its `texcoord` input,
     a `geompropvalue` of a uv set, and the set."""
-    source = producer(usd_input)
-    if source.GetIdAttr().Get() != UV:
-        fail(f"{source.GetPath()}: texcoord from {source.GetIdAttr().Get()}, not {UV}")
+    source = producer_of(usd_input, UV)
     names = authored_inputs(source, {"geomprop"})
     if "geomprop" not in names:
         fail(f"{source.GetPath()}: no geomprop")
@@ -556,9 +570,7 @@ def normal_map(tree, shader, images, scene_dir):
         fail(f"{shader.GetPath()}: a scale other than 1, which Cycles' strength isn't")
     if "in" not in inputs:
         fail(f"{shader.GetPath()}: no in")
-    image = producer(inputs["in"])
-    if image.GetIdAttr().Get() != IMAGE_VECTOR:
-        fail(f"{shader.GetPath()}: in from {image.GetIdAttr().Get()}, not {IMAGE_VECTOR}")
+    image = producer_of(inputs["in"], IMAGE_VECTOR)
     node, texture = image_node(tree, image, images, scene_dir, data=True)
     mapped = tree.nodes.new("ShaderNodeNormalMap")
     record = {"space": space, "texture": texture}
@@ -636,17 +648,22 @@ def primvar_color(tree, shader):
     return node.outputs["Color"], {"primvar": node.attribute_name}
 
 
-def open_pbr_node(bl_material):
-    """Empties `bl_material`'s node tree and gives it an OpenPBR BSDF as its surface."""
+def surface_node(bl_material, kind):
+    """Empties `bl_material`'s node tree and gives it a BSDF node of type `kind` as its surface."""
     if bl_material.node_tree is None:
         bl_material.use_nodes = True
     tree = bl_material.node_tree
     tree.nodes.clear()
-    bsdf = tree.nodes.new("ShaderNodeBsdfOpenPBR")
+    bsdf = tree.nodes.new(kind)
     out = tree.nodes.new("ShaderNodeOutputMaterial")
     out.target = "ALL"
     tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return tree, bsdf
+
+
+def set_color(socket, rgb):
+    """Gives a color socket the value `rgb`, and returns what it set."""
+    return list(assign(socket, "default_value", (*rgb, 1.0)))[:3]
 
 
 def channel(tree, color, name):
@@ -659,7 +676,7 @@ def channel(tree, color, name):
 def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
     """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
     `defaults` for those it doesn't author, and returns what it set."""
-    tree, bsdf = open_pbr_node(bl_material)
+    tree, bsdf = surface_node(bl_material, "ShaderNodeBsdfOpenPBR")
     authored = {i.GetBaseName(): i for i in shader.GetInputs()}
     mapped = {}
 
@@ -739,7 +756,7 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             # Unauthored defaults go in as they are, as orr takes them in its working space;
             # the only one that isn't gray is subsurface_radius_scale.
             rgb = working_color(usd_input.GetAttr()) if usd_input is not None else list(value)
-            mapped[socket.name] = list(assign(socket, "default_value", (*rgb, 1.0)))[:3]
+            mapped[socket.name] = set_color(socket, rgb)
             continue
         if color or not isinstance(value, (bool, int, float)):
             fail(f"{what}: {value!r}, not a scalar, for the {socket.type} socket {socket.name!r}")
@@ -760,6 +777,67 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
         source = luminance.links[0].from_socket if luminance.is_linked else luminance.default_value
         tree.links.new(math_node(tree, "MULTIPLY", source, front, vector=False), luminance)
         mapped["front_emission"] = True
+    return mapped
+
+
+def hair_material(bl_material, shader, defaults, images, scene_dir):
+    """Makes `bl_material` a Principled Hair BSDF of Chiang et al.'s model from a MaterialX
+    `surface` whose `bsdf` is a `chiang_hair_bsdf`, and returns what it set. That node's own fits
+    of the lobes' widths and of the absorption are `chiang_hair_roughness`'s and
+    `chiang_hair_absorption_from_color`'s, so the scene states both, with one azimuthal roughness."""
+    surface = authored_inputs(shader, {"bsdf"})
+    if "bsdf" not in surface:
+        fail(f"{shader.GetPath()}: no bsdf")
+    strand = producer_of(surface["bsdf"], HAIR)
+    lobes = ("roughness_R", "roughness_TT", "roughness_TRT")
+    inputs = authored_inputs(strand, {"absorption_coefficient", "cuticle_angle", "ior", *lobes})
+
+    def source(name, kind, output):
+        """The `kind` shader whose `output` the strand's input `name` reads."""
+        if name not in inputs:
+            fail(f"{strand.GetPath()}: no {name}")
+        found = producer_of(inputs[name], kind)
+        if inputs[name].GetValueProducingAttributes()[0].GetBaseName() != output:
+            fail(f"{inputs[name].GetAttr().GetPath()}: not {output} of the {kind}")
+        return found
+
+    widths = {w.GetPath(): w for w in (source(n, HAIR_ROUGHNESS, n) for n in lobes)}
+    if len(widths) != 1:
+        fail(f"{strand.GetPath()}: its lobes' roughness from several shaders")
+    (width,) = widths.values()
+    authored_inputs(width, {"longitudinal", "azimuthal"})
+    longitudinal = value_of(width, "longitudinal", 0.1)
+    azimuthal = value_of(width, "azimuthal", 0.2)
+    absorption = source("absorption_coefficient", HAIR_COLOR, "absorption")
+    color = authored_inputs(absorption, {"color", "azimuthal_roughness"}).get("color")
+    if color is None:
+        fail(f"{absorption.GetPath()}: no color")
+    if value_of(absorption, "azimuthal_roughness", 0.2) != azimuthal:
+        fail(f"{absorption.GetPath()}: its azimuthal_roughness isn't the lobes' {azimuthal}")
+
+    tree, node = surface_node(bl_material, "ShaderNodeBsdfHairPrincipled")
+    mapped = {
+        "model": assign(node, "model", "CHIANG"),
+        "parametrization": assign(node, "parametrization", "COLOR"),
+    }
+    values = {
+        "Roughness": longitudinal,
+        "Radial Roughness": azimuthal,
+        # No smoother in the reflected lobe than in the others.
+        "Coat": 0.0,
+        "IOR": value_of(strand, "ior", 1.55),
+        # The angle runs over 0..1 for half a turn, no tilt in its middle.
+        "Offset": (value_of(strand, "cuticle_angle", 0.5) - 0.5) * math.pi,
+        "Random Roughness": 0.0,
+    }
+    for name, value in values.items():
+        mapped[name] = assign(node.inputs[name], "default_value", value)
+    socket = node.inputs["Color"]
+    if color.HasConnectedSource():
+        out, mapped["Color"] = primvar_color(tree, producer_of(color, PRIMVAR_COLOR))
+        tree.links.new(out, socket)
+    else:
+        mapped["Color"] = set_color(socket, working_color(color.GetAttr()))
     return mapped
 
 
@@ -866,7 +944,7 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
     and an `opacityThreshold` above 0 alpha-tests `opacity`, which is a value or a channel of a
     `UsdUVTexture`, as a presence of 1 where it reaches the threshold and 0 below. The rest take
     the nodedef's defaults, as orr's do."""
-    tree, bsdf = open_pbr_node(bl_material)
+    tree, bsdf = surface_node(bl_material, "ShaderNodeBsdfOpenPBR")
     authored = {i.GetBaseName(): i for i in shader.GetInputs() if valued(i)}
     workflow = authored.pop("useSpecularWorkflow", None)
     if workflow is not None and workflow.Get():
@@ -898,7 +976,7 @@ def preview_material(bl_material, shader, defaults, images, scene_dir):
         if socket.type == "VECTOR":
             continue
         if socket.type == "RGBA":
-            mapped[socket.name] = list(assign(socket, "default_value", (*value, 1.0)))[:3]
+            mapped[socket.name] = set_color(socket, value)
         elif socket.type == "BOOLEAN":
             mapped[socket.name] = assign(socket, "default_value", bool(value))
         else:
@@ -1450,10 +1528,14 @@ class OrrImport(bpy.types.USDHook):
             if prim.IsA(UsdShade.Material):
                 # The mtlx context's surface, or else the universal one.
                 shader, _, _ = UsdShade.Material(prim).ComputeSurfaceSource("mtlx")
-                makers = {OPEN_PBR: open_pbr_material, PREVIEW: preview_material}
+                makers = {
+                    OPEN_PBR: open_pbr_material,
+                    PREVIEW: preview_material,
+                    SURFACE: hair_material,
+                }
                 make = makers.get(shader.GetIdAttr().Get()) if shader else None
                 if make is None:
-                    fail(f"{path}: a surface that isn't {OPEN_PBR} or {PREVIEW}")
+                    fail(f"{path}: a surface that isn't {', '.join(makers)}")
                 # The importer makes only the materials something other than curves binds.
                 materials = [i for i in ids.get(path, []) if isinstance(i, bpy.types.Material)]
                 if path in on_curves:
