@@ -54,9 +54,9 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 
 ## Curves
 
-- `BasisCurves` are `linear` and `nonperiodic`, bind a material, and give `widths` per point.
-  Cycles draws straight tubes between a curve's control points, which lie on the curve only where
-  it is linear, and Blender's importer reads a width per curve as one per point.
+- `BasisCurves` are `linear` and `nonperiodic`, bind a material, and give `widths` per point or one
+  for them all. Cycles draws straight tubes between a curve's control points, which lie on the
+  curve only where it is linear, and Blender's importer reads a width per curve as one per point.
 
 ## Materials
 
