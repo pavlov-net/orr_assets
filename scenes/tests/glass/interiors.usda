@@ -7,7 +7,7 @@
             int[] extent = [256, 256]
             int min_frames = 4096
             dictionary render = {
-                int spp = 16384
+                int spp = 131072
                 int replicas = 2
             }
         }
