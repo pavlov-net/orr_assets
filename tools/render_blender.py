@@ -133,7 +133,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lint_scenes import (
     AUTHORED_SPACE,
     SceneError,
+    corner_normals,
     displaces,
+    face_normals,
     lint,
     moving,
     shot_state,
@@ -1326,38 +1328,6 @@ def drawn(prim):
     gprim = UsdGeom.Gprim(prim)
     hidden = gprim.ComputeVisibility() == UsdGeom.Tokens.invisible
     return not hidden and gprim.ComputePurpose() not in (UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide)
-
-
-def face_normals(counts, indices, points):
-    """Each face's Newell normal, the normal of the plane its points come closest to, twice its
-    area long."""
-    ring = points[indices]
-    following = np.arange(len(indices)) + 1
-    following[np.cumsum(counts) - 1] -= counts  # each corner's next, around its face
-    return np.add.reduceat(np.cross(ring, ring[following]), np.cumsum(counts) - counts)
-
-
-def corner_normals(prim, mesh, counts, indices, newell):
-    """The polygonal mesh's normal at each corner, as orr reads it: its authored normals, else
-    its faces' (`newell`), each of unit length."""
-    primvar = UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals")
-    if primvar.HasAuthoredValue():
-        values, interpolation = primvar.ComputeFlattened(), primvar.GetInterpolation()
-    elif mesh.GetNormalsAttr().HasAuthoredValue():
-        values, interpolation = mesh.GetNormalsAttr().Get(), mesh.GetNormalsInterpolation()
-    else:
-        values, interpolation = newell, UsdGeom.Tokens.uniform
-    values = np.asarray(values, dtype=np.float64).reshape(-1, 3)
-    pick = {
-        UsdGeom.Tokens.constant: np.zeros(len(indices), dtype=np.int64),
-        UsdGeom.Tokens.uniform: np.repeat(np.arange(len(counts)), counts),
-        UsdGeom.Tokens.vertex: indices,
-        UsdGeom.Tokens.varying: indices,
-        UsdGeom.Tokens.faceVarying: np.arange(len(indices)),
-    }[interpolation]
-    normals = values[pick]
-    length = np.linalg.norm(normals, axis=1, keepdims=True)
-    return normals / length
 
 
 def displaced_polygons(prim, obj, mesh):

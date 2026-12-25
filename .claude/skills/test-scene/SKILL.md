@@ -48,7 +48,7 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 - Faces are planar. Write a face that isn't as triangles, since renderers split a quad along
   different diagonals.
 - A polygonal mesh without authored normals shades flat, by its face normals. Author normals to
-  shade it smooth.
+  shade it smooth, pointing out of the front of its faces.
 - Surfaces that only meet don't share a plane: a cube on a floor stands 1 mm above it.
 - A prim that binds a material applies `MaterialBindingAPI`.
 
