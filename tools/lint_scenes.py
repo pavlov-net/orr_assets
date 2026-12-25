@@ -16,6 +16,8 @@ A scene passes when:
   where USD and orr read it as linear Rec.709;
 - every prim that binds a material applies MaterialBindingAPI, without which Karma ignores the
   binding where orr follows it;
+- a mesh's authored normals point out of the front of its faces. Where they don't, a path tracer
+  draws the faces black, and orr's real time leaves them out unless the mesh is `doubleSided`;
 - each region sees one thing: the camera ray through every pixel center of its rect first hits
   the same mesh, or every one hits nothing. A region over a silhouette, or over the wrong
   object, fails where the silhouette crosses a pixel center. A scene with regions draws only
@@ -390,6 +392,58 @@ def check_bindings(stage):
             )
 
 
+def face_normals(counts, indices, points):
+    """Each face's Newell normal, the normal of the plane its points come closest to, twice its
+    area long."""
+    ring = points[indices]
+    following = np.arange(len(indices)) + 1
+    following[np.cumsum(counts) - 1] -= counts  # each corner's next, around its face
+    return np.add.reduceat(np.cross(ring, ring[following]), np.cumsum(counts) - counts)
+
+
+def corner_normals(prim, mesh, counts, indices, newell):
+    """The polygonal mesh's normal at each corner, as orr reads it: its authored normals, else
+    its faces' (`newell`), each of unit length."""
+    primvar = UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals")
+    if primvar.HasAuthoredValue():
+        values, interpolation = primvar.ComputeFlattened(), primvar.GetInterpolation()
+    elif mesh.GetNormalsAttr().HasAuthoredValue():
+        values, interpolation = mesh.GetNormalsAttr().Get(), mesh.GetNormalsInterpolation()
+    else:
+        values, interpolation = newell, UsdGeom.Tokens.uniform
+    values = np.asarray(values, dtype=np.float64).reshape(-1, 3)
+    pick = {
+        UsdGeom.Tokens.constant: np.zeros(len(indices), dtype=np.int64),
+        UsdGeom.Tokens.uniform: np.repeat(np.arange(len(counts)), counts),
+        UsdGeom.Tokens.vertex: indices,
+        UsdGeom.Tokens.varying: indices,
+        UsdGeom.Tokens.faceVarying: np.arange(len(indices)),
+    }[interpolation]
+    normals = values[pick]
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    return normals / length
+
+
+def check_normals(stage):
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        if not prim.IsA(UsdGeom.Mesh):
+            continue
+        mesh = UsdGeom.Mesh(prim)
+        counts = np.array(mesh.GetFaceVertexCountsAttr().Get())
+        indices = np.array(mesh.GetFaceVertexIndicesAttr().Get())
+        front = face_normals(counts, indices, np.array(mesh.GetPointsAttr().Get(), np.float64))
+        normals = corner_normals(prim, mesh, counts, indices, front)
+        if mesh.GetOrientationAttr().Get() == UsdGeom.Tokens.leftHanded:
+            front = -front
+        facing = (normals * np.repeat(front, counts, axis=0)).sum(axis=1)
+        wrong = np.flatnonzero(np.minimum.reduceat(facing, np.cumsum(counts) - counts) < 0)
+        if len(wrong):
+            raise SceneError(
+                f"{prim.GetPath()}: {len(wrong)} faces, the first {wrong[0]}, are wound against "
+                "their normals"
+            )
+
+
 PREVIEW = "UsdPreviewSurface"
 # The MaterialX displacements, which move a point by their `displacement` input.
 DISPLACEMENTS = ("ND_displacement_float", "ND_displacement_vector3")
@@ -612,6 +666,7 @@ def lint(path):
     check_colors(stage)
     check_bindings(stage)
     check_regions(stage, cameras[None], header)
+    check_normals(stage)
     return stage, cameras, header
 
 
