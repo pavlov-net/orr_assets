@@ -905,7 +905,7 @@ def main():
     if args.stale:
         for scene in scenes:
             if stale(scene, version, matrix):
-                print(scene)
+                print(f"stale: {scene}")
         return
     provenance = {
         "karma_version": version,

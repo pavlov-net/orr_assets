@@ -99,8 +99,9 @@ def stale(scenes, device="OPTIX"):
         checked = run(r, group, True, device, capture_output=True, text=True)
         if checked.returncode != 0:
             fail(f"{r} couldn't check its scenes:\n{checked.stdout}{checked.stderr}")
-        listed = {line.strip() for line in checked.stdout.splitlines()}
-        if old := [s for s in group if str(s) in listed]:
+        # Not by line, as what the renderer logs may run into the script's lines, and it names
+        # current scenes too.
+        if old := [s for s in group if f"stale: {s}" in checked.stdout]:
             result[r] = old
     return result
 
