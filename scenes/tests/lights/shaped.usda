@@ -12,23 +12,23 @@
             dictionary regions = {
                 dictionary center = {
                     int[] rect = [62, 129, 68, 135]
-                    double[] expect = [5.467569, 5.477264, 5.506349]
+                    double[] expect = [5.477569, 5.487264, 5.516349]
                 }
                 dictionary soft = {
                     int[] rect = [57, 143, 63, 149]
-                    double[] expect = [1.741739, 1.831704, 2.101598]
+                    double[] expect = [1.751739, 1.841704, 2.111598]
                 }
                 dictionary past = {
                     int[] rect = [52, 155, 58, 161]
-                    double[] expect = [0, 0, 0]
+                    double[] expect = [0.01, 0.01, 0.01]
                 }
             }
         }
     }
     defaultPrim = "World"
-    doc = """S05: three lights shaped by UsdLux's ShapingAPI over a Lambert floor, each lighting a pool of its own; the point light's probes are closed forms.
-Left, a point light (SphereLight treatAsPoint) with a 30 degree cone of softness 0.4 and a focus of 3 tinted (0.2, 0.4, 1); middle, a 0.15 m sphere light with a 35 degree cone of softness 0.2; right, a 0.5 x 0.3 m rect light with a 45 degree cone of softness 1 and a focus of 1 tinted (1, 0.5, 0.2). All shine down along their -Z.
-Shaping follows hdEmbree, the reference implementation UsdLux's overview names (lightSamplers.cpp): emission toward a point at angle θ off the axis is scaled by lerp(cos^focus θ, focusTint, 1) and by 1 - smoothstep(θ; cone (1 - softness), cone). The probes under the point light (at its axis, in the soft band at 24 degrees and past the cone at 38 degrees) read (0.8/π) E with E = I shaping(θ) cosθ / d², I = L π r², averaged over the probe's pixels; no point of the other two lights reaches them within its cone."""
+    doc = """S05: three lights shaped by UsdLux's ShapingAPI over a Lambert floor under a very dim sky, each lighting a pool of its own; the point light's probes are closed forms.
+Left, a point light (SphereLight treatAsPoint) with a 30 degree cone of softness 0.4 and a focus of 3 tinted (0.2, 0.4, 1); middle, a 0.15 m sphere light with a 35 degree cone of softness 0.2; right, a 0.5 x 0.3 m rect light with a 45 degree cone of softness 1 and a focus of 1 tinted (1, 0.5, 0.2). All shine down along their -Z. The sky's radiance of 0.0125 adds 0.8 x 0.0125 = 0.01 to the whole floor. Without it most of the image is black, and HDR-FLIP, which takes its exposures from the image's median, brightens it by up to 24 stops and compares the noise at the pools' edges.
+Shaping follows hdEmbree, the reference implementation UsdLux's overview names (lightSamplers.cpp): emission toward a point at angle θ off the axis is scaled by lerp(cos^focus θ, focusTint, 1) and by 1 - smoothstep(θ; cone (1 - softness), cone). The probes under the point light (at its axis, in the soft band at 24 degrees and past the cone at 38 degrees) read (0.8/π) E with E = I shaping(θ) cosθ / d², I = L π r², averaged over the probe's pixels, plus the sky's 0.01; no point of the other two lights reaches them within its cone."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -111,6 +111,12 @@ def Xform "World" (
         float inputs:width = 0.5
         matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (1.6, 1.2, -0.4, 1) )
         uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.0125
+        token inputs:texture:format = "latlong"
     }
     def Mesh "Floor" (
         prepend apiSchemas = ["MaterialBindingAPI"]
