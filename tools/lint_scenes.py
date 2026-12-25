@@ -16,7 +16,7 @@ A scene passes when:
   where USD and orr read it as linear Rec.709;
 - every prim that binds a material applies MaterialBindingAPI, without which Karma ignores the
   binding where orr follows it;
-- a mesh's authored normals point out of the front of its faces. Where they don't, a path tracer
+- a polygonal mesh's authored normals point out of the front of its faces. Where they don't, a path tracer
   draws the faces black, and orr's real time leaves them out unless the mesh is `doubleSided`;
 - each region sees one thing: the camera ray through every pixel center of its rect first hits
   the same mesh, or every one hits nothing. A region over a silhouette, or over the wrong
@@ -429,12 +429,14 @@ def check_normals(stage):
         if not prim.IsA(UsdGeom.Mesh):
             continue
         mesh = UsdGeom.Mesh(prim)
+        if mesh.GetSubdivisionSchemeAttr().Get() == UsdGeom.Tokens.catmullClark:
+            continue  # its limit surface has its own normals
         counts = np.array(mesh.GetFaceVertexCountsAttr().Get())
         indices = np.array(mesh.GetFaceVertexIndicesAttr().Get())
         front = face_normals(counts, indices, np.array(mesh.GetPointsAttr().Get(), np.float64))
-        normals = corner_normals(prim, mesh, counts, indices, front)
         if mesh.GetOrientationAttr().Get() == UsdGeom.Tokens.leftHanded:
             front = -front
+        normals = corner_normals(prim, mesh, counts, indices, front)
         facing = (normals * np.repeat(front, counts, axis=0)).sum(axis=1)
         wrong = np.flatnonzero(np.minimum.reduceat(facing, np.cumsum(counts) - counts) < 0)
         if len(wrong):
