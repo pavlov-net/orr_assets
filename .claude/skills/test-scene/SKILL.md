@@ -22,6 +22,8 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 - `tags` add `quick` for the quick playlist, plus the group.
 - `render` gives enough `spp` for the replicas to pass the convergence check. A scene whose every
   pixel has a known radiance uses `furnace` instead.
+  Where 16384 samples leave a scene with flat areas too noisy, raise `replicas` and not `spp`: Cycles
+  sums a pixel in 32-bit floats, which drifts by up to 0.1% at 65536 equal samples.
 - `regions` are only for closed forms, in scenes of polygon meshes without displacement or
   PointInstancers. Derive each `rect` and `expect` by ray casting and closed form, write the
   derivation in the `doc`, and derive them again whenever a camera, light or object moves.
