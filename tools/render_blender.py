@@ -1874,7 +1874,7 @@ def main():
     if args.stale:
         for scene in scenes:
             if stale(scene):
-                print(scene)
+                print(f"stale: {scene}")
         return
     # Every scene first, so that a bad one fails before anything renders.
     for scene in scenes:
