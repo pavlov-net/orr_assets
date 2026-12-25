@@ -16,8 +16,9 @@ A scene passes when:
   where USD and orr read it as linear Rec.709;
 - every prim that binds a material applies MaterialBindingAPI, without which Karma ignores the
   binding where orr follows it;
-- a polygonal mesh's authored normals point out of the front of its faces. Where they don't, a path tracer
-  draws the faces black, and orr's real time leaves them out unless the mesh is `doubleSided`;
+- a polygonal mesh's authored normals point out of the front of its faces. Where they don't, a
+  path tracer draws the faces black, and orr's real time leaves them out unless the mesh is
+  `doubleSided`;
 - each region sees one thing: the camera ray through every pixel center of its rect first hits
   the same mesh, or every one hits nothing. A region over a silhouette, or over the wrong
   object, fails where the silhouette crosses a pixel center. A scene with regions draws only
