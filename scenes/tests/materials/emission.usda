@@ -5,8 +5,9 @@
             string id = "S02"
             string[] tags = ["quick", "materials"]
             int[] extent = [256, 256]
+            int min_frames = 8192
             dictionary render = {
-                int spp = 16384
+                int spp = 65536
                 int replicas = 2
             }
             dictionary regions = {
