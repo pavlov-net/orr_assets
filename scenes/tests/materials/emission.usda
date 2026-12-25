@@ -7,8 +7,8 @@
             int[] extent = [256, 256]
             int min_frames = 8192
             dictionary render = {
-                int spp = 65536
-                int replicas = 2
+                int spp = 16384
+                int replicas = 8
             }
             dictionary regions = {
                 dictionary plain_panel = {
