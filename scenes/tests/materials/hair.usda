@@ -5,7 +5,7 @@
             string id = "S26"
             string[] tags = ["quick", "materials"]
             int[] extent = [256, 256]
-            int min_frames = 256
+            int min_frames = 16384
             dictionary render = {
                 int spp = 16384
                 int replicas = 2

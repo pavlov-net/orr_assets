@@ -5,14 +5,15 @@
             string id = "S09"
             string[] tags = ["quick", "glass"]
             int[] extent = [256, 256]
+            int min_frames = 8192
             dictionary render = {
-                int spp = 16384
+                int spp = 131072
                 int replicas = 2
             }
         }
     }
     defaultPrim = "World"
-    doc = """S09: four solid 0.5 m cubes on a gray Lambert floor, under a sun from behind and to the right and a dim sky, so each casts its light onto the floor toward the camera. Left to right: clear glass; honey, whose interior absorbs by Beer's law; frosted ice; and jade, whose interior scatters.
+    doc = """S09: four solid 0.5 m cubes on a gray Lambert floor, under a wide sun from behind and to the right and a dim sky, so each casts its light onto the floor toward the camera. The sun is 40 degrees across because the light through ice and jade is found only by scattered rays that leave toward it, which seldom meet a small disc. Left to right: clear glass; honey, whose interior absorbs by Beer's law; frosted ice; and jade, whose interior scatters.
 Clear glass is the OpenPBR repository's examples/open_pbr_glass.mtlx and honey examples/open_pbr_honey_liquid.mtlx, with a transmission_depth of 50 cm so that a path across the cube keeps about its transmission_color. Frosted ice is examples/open_pbr_ice.mtlx at roughness 0.3. Glass and ice leave out their dispersion, which a prism scene tests. Jade's values are this scene's own: a 5 cm depth, a transmission_scatter of 0.7 times -ln(transmission_color), which makes its interior's single-scattering albedo 0.7 in every channel, and a forward anisotropy of 0.3.
 The cubes stand 1 mm above the floor, so no face of theirs lies in the floor's plane.
 The cubes stand apart, so no interior holds another: nested dielectrics need a renderer's interior priority, which Cycles doesn't have."""
@@ -118,8 +119,8 @@ def Xform "World" (
 
     def DistantLight "Sun"
     {
-        float inputs:angle = 5
-        float inputs:intensity = 525.5824584960938
+        float inputs:angle = 40
+        float inputs:intensity = 8.55
         bool inputs:normalize = 0
         float3 xformOp:rotateXYZ = (-45, 150, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
