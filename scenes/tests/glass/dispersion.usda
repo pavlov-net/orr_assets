@@ -5,15 +5,16 @@
             string id = "S10"
             string[] tags = ["quick", "glass"]
             int[] extent = [256, 192]
+            int min_frames = 4096
             dictionary render = {
-                int spp = 65536
-                int replicas = 2
+                int spp = 16384
+                int replicas = 16
             }
         }
     }
     defaultPrim = "World"
     doc = """S10: dispersive glass under a sun and a dim sky, before an upright checkered board on a gray Lambert floor. Left, a solid sphere of radius 0.4 m of IOR 1.5 with transmission_dispersion_scale 1 and an Abbe number of 20, through which the board's checks part into colored fringes; right, a solid prism of 0.5 m sides, IOR 1.5, transmission_dispersion_scale 0.5 and an Abbe number of 30, whose caustic on the floor fringes with color.
-The board is glass/checker.png (16 x 16 gray checks, RGB codes 51 and 204) repeated 6 times across its 4 m width and 3 times up its 2 m height. The sun, 5 degrees across, stands 40 degrees up, from the left and behind. No closed form."""
+The board is glass/checker.png (16 x 16 gray checks, RGB codes 51 and 204) repeated 6 times across its 4 m width and 3 times up its 2 m height. The sun, 20 degrees across, stands 40 degrees up, from the left and behind. Only rays that happen to meet it past the glass find the light the glass bends, so a narrower sun leaves the glints and caustics too noisy to judge, and a wider one washes out the caustics' color. No closed form."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -126,8 +127,8 @@ def Xform "World" (
 
     def DistantLight "Sun"
     {
-        float inputs:angle = 5
-        float inputs:intensity = 500
+        float inputs:angle = 20
+        float inputs:intensity = 31.55
         bool inputs:normalize = 0
         float3 xformOp:rotateXYZ = (-40, -120, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]

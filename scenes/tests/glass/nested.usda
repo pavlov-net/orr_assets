@@ -14,7 +14,8 @@
     defaultPrim = "World"
     doc = """S09: dielectrics inside dielectrics: three 0.5 m cubes, each holding a sphere of radius 15 cm at its center, floating 5 cm over a gray Lambert floor under a sun from behind and to the right and a dim sky. Left to right: an air bubble in glass, which only the IOR ratio across its surface makes visible; a glass marble in water; and a glass marble in syrup, whose interior absorbs by Beer's law outside the marble and not inside it.
 The spheres lie wholly inside their cubes, so no surfaces overlap and each interface refracts by the ratio of the IORs on its two sides. At equal priorities Karma takes each IOR against air instead, so each prim states karma:object:dielectricpriority as a primvar, which ranks 0 highest: 1 on the spheres, 2 on the cubes. orr reads the nesting from the meshes and ignores the primvar. Glass is the OpenPBR repository's examples/open_pbr_glass.mtlx without its dispersion; air is a transmissive dielectric of IOR 1; water and syrup are this scene's own.
-The cubes float so that no face lies near the floor's plane."""
+The cubes float so that no face lies near the floor's plane.
+The sun is 20 degrees wide, at the intensity that gives a surface facing it an irradiance of pi. The glass bends light on its way to the eye and to the floor, so only rays that happen to meet the sun past it find that light, and a narrow sun leaves the glints and caustics too noisy to judge."""
     metersPerUnit = 1
     upAxis = "Y"
 )
@@ -113,8 +114,8 @@ def Xform "World" (
 
     def DistantLight "Sun"
     {
-        float inputs:angle = 5
-        float inputs:intensity = 525.5824584960938
+        float inputs:angle = 20
+        float inputs:intensity = 33.16343688964844
         bool inputs:normalize = 0
         float3 xformOp:rotateXYZ = (-45, 150, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
