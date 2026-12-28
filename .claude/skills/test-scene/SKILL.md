@@ -60,6 +60,9 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 - `BasisCurves` are `linear` and `nonperiodic`, bind a material, and give `widths` per point or one
   for them all. Cycles draws straight tubes between a curve's control points, which lie on the
   curve only where it is linear, and Blender's importer reads a width per curve as one per point.
+- Strands of a hair BSDF, which light passes through, touch neither each other nor a surface the
+  camera sees: renderers differ in what a ray inside of a strand meets. The BSDF is of a strand's
+  round side, so its ends lie outside of the frame or are under a pixel wide.
 
 ## Materials
 
