@@ -100,7 +100,7 @@ from pathlib import Path
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
-from lint_scenes import AUTHORED_SPACE, SCENES, SceneError, lint, shot_state
+from lint_scenes import AUTHORED_SPACE, SCENES, SceneError, lint, shot_state, travel
 from lint_scenes import moving as is_moving
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdUtils
 
@@ -700,6 +700,8 @@ def states(stage, header, cameras, lights):
         ]
     result = []
     for frame in shot["references"]:
+        if travel(shot, frame):
+            fail(f"{header['id']}: the view travels, which only tools/render_blender.py renders")
         scales, camera = shot_state(shot, frame)
         overrides = {p: dict(attrs) for p, attrs in lights.items()}
         moving = is_moving(shot, frame)

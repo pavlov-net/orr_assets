@@ -55,6 +55,17 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 - Surfaces that only meet don't share a plane: a cube on a floor stands 1 mm above it.
 - A prim that binds a material applies `MaterialBindingAPI`.
 
+## Skinned meshes
+
+- A scene poses a skeleton by its `restTransforms`, which differ from its `bindTransforms`, and
+  animates nothing. orr and pxr's UsdSkel, which gives Blender its points and normals, both pose
+  such a skeleton at rest.
+- Skinned meshes are polygonal and not displaced, give joint influences per point, and author
+  normals, if any, one per point.
+- Blend joints by little where the mesh is smooth. orr turns a normal by the blended matrix's
+  inverse transpose and UsdSkel by the blend of each joint's, which between two joints 22 degrees
+  apart differ by up to 1.1 degrees, and by more between joints further apart.
+
 ## Curves
 
 - `BasisCurves` are `linear` and `nonperiodic`, bind a material, and give `widths` per point or one
@@ -80,8 +91,10 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 
 ## Shots
 
-A shot's layer has `timeCodesPerSecond = 60`. Its motions, light changes and camera cuts are
-declared by the `shot` events in its header, and only a PointInstancer's attributes sample time.
+A shot's layer has `timeCodesPerSecond = 60`. Its motions, light changes and camera cuts and
+moves are declared by the `shot` events in its header, and only a PointInstancer's attributes
+sample time. A camera moves by an event with a `camera` and an `until`, between two still cameras
+that differ in nothing else than where they stand and look.
 orr's `tests/src/render/shot.rs` describes the events, and tools/lint_scenes.py checks the stage
 against them.
 
@@ -110,8 +123,8 @@ Displaced meshes:
   mesh's authored normals, so the script shades those faces flat.
 - Don't author `orientation = "leftHanded"`.
 - Displacement is a length in the mesh's own space, as Cycles and Karma read it.
-- A shot with a displaced mesh or a subdivision surface doesn't cut cameras. Cycles keeps the
-  pixel dicing of the camera before the cut.
+- A shot with a displaced mesh or a subdivision surface doesn't cut or move its camera. Cycles
+  keeps the pixel dicing of the camera before.
 
 ## The reference
 

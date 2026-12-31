@@ -1,0 +1,378 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary orr = {
+            string id = "S02"
+            string[] tags = ["quick", "materials"]
+            int[] extent = [256, 256]
+            dictionary render = {
+                int spp = 16384
+                int replicas = 2
+            }
+        }
+    }
+    defaultPrim = "World"
+    doc = """S02: sheets whose two sides differ, each a single layer of opaque, double-sided faces whose material picks an input's value by the side a ray meets. Of each pair of sheets, the same material shows its front on the left and its back on the right: Color is orange on the front and blue on the back, Rough has a roughness of 0.05 on the front and 0.5 on the back, and Metal is gold on the front and a green dielectric on the back. Can is an open can that is Color's orange outside and its blue inside, both in one mesh.
+A material picks by `ifgreater`, which gives its `in1` where a `facingratio` that doesn't face forward is above 0, on the front, and its `in2` elsewhere. orr cooks such a material to a front and a back.
+The sheets lean back 20 degrees over a white floor, before a mirror that shows the camera the other sides of Color's and Rough's, under a dim sky and a rect light above and behind the camera, whose highlight the sheets of Rough show. Each side also lights the floor beside it. A sheet's back has its front's specular IOR, as a double-sided USD mesh has a front on each side. The mirror's metal has no roughness. No closed form."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.01, 1000000)
+        float focalLength = 0.5
+        float horizontalAperture = 0.4
+        float verticalAperture = 0.4
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.9744247, -0.2247143, 0), (0, 0.2247143, 0.9744247, 0), (0, 1.75, 4.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def RectLight "Key"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:height = 1.5
+        float inputs:intensity = 9
+        bool inputs:normalize = 0
+        float inputs:width = 3
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.910088, -0.4144151, 0), (0, 0.4144151, 0.910088, 0), (0, 2.9, 5.6, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (1, 1, 1)
+        float inputs:intensity = 0.25
+        token inputs:texture:format = "latlong"
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-6, 0, 6), (6, 0, 6), (6, 0, -6), (-6, 0, -6)]
+        rel material:binding = </World/Looks/Floor>
+    }
+
+    def Mesh "Mirror" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.9, 0.002, -1.7), (0.43, 0.002, -1.7), (0.43, 1.9, -1.7), (-1.9, 1.9, -1.7)]
+        rel material:binding = </World/Looks/Mirror>
+    }
+
+    def Mesh "ColorFront" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.72, 0.002, 0), (-1.2, 0.002, 0), (-1.2, 0.7067695, -0.2565151), (-1.72, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Color>
+    }
+
+    def Mesh "ColorBack" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [3, 2, 1, 0]
+        point3f[] points = [(-1.16, 0.002, 0), (-0.64, 0.002, 0), (-0.64, 0.7067695, -0.2565151), (-1.16, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Color>
+    }
+
+    def Mesh "RoughFront" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.54, 0.002, 0), (-0.02, 0.002, 0), (-0.02, 0.7067695, -0.2565151), (-0.54, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Rough>
+    }
+
+    def Mesh "RoughBack" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [3, 2, 1, 0]
+        point3f[] points = [(0.02, 0.002, 0), (0.54, 0.002, 0), (0.54, 0.7067695, -0.2565151), (0.02, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Rough>
+    }
+
+    def Mesh "MetalFront" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.64, 0.002, 0), (1.16, 0.002, 0), (1.16, 0.7067695, -0.2565151), (0.64, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Metal>
+    }
+
+    def Mesh "MetalBack" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [3, 2, 1, 0]
+        point3f[] points = [(1.2, 0.002, 0), (1.72, 0.002, 0), (1.72, 0.7067695, -0.2565151), (1.2, 0.7067695, -0.2565151)]
+        rel material:binding = </World/Looks/Metal>
+    }
+
+    def Mesh "Can" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+            4, 4, 4, 4
+        ]
+        int[] faceVertexIndices = [
+            0, 1, 65, 64, 1, 2, 66, 65, 2, 3, 67, 66, 3, 4, 68, 67, 4, 5, 69, 68, 5, 6, 70, 69,
+            6, 7, 71, 70, 7, 8, 72, 71, 8, 9, 73, 72, 9, 10, 74, 73, 10, 11, 75, 74, 11, 12, 76, 75,
+            12, 13, 77, 76, 13, 14, 78, 77, 14, 15, 79, 78, 15, 16, 80, 79, 16, 17, 81, 80, 17, 18, 82, 81,
+            18, 19, 83, 82, 19, 20, 84, 83, 20, 21, 85, 84, 21, 22, 86, 85, 22, 23, 87, 86, 23, 24, 88, 87,
+            24, 25, 89, 88, 25, 26, 90, 89, 26, 27, 91, 90, 27, 28, 92, 91, 28, 29, 93, 92, 29, 30, 94, 93,
+            30, 31, 95, 94, 31, 32, 96, 95, 32, 33, 97, 96, 33, 34, 98, 97, 34, 35, 99, 98, 35, 36, 100, 99,
+            36, 37, 101, 100, 37, 38, 102, 101, 38, 39, 103, 102, 39, 40, 104, 103, 40, 41, 105, 104, 41, 42, 106, 105,
+            42, 43, 107, 106, 43, 44, 108, 107, 44, 45, 109, 108, 45, 46, 110, 109, 46, 47, 111, 110, 47, 48, 112, 111,
+            48, 49, 113, 112, 49, 50, 114, 113, 50, 51, 115, 114, 51, 52, 116, 115, 52, 53, 117, 116, 53, 54, 118, 117,
+            54, 55, 119, 118, 55, 56, 120, 119, 56, 57, 121, 120, 57, 58, 122, 121, 58, 59, 123, 122, 59, 60, 124, 123,
+            60, 61, 125, 124, 61, 62, 126, 125, 62, 63, 127, 126, 63, 0, 64, 127
+        ]
+        point3f[] points = [
+            (0.9, 0.002, 1.44), (0.9235241, 0.002, 1.438844), (0.9468217, 0.002, 1.435388), (0.9696683, 0.002, 1.429666), (0.991844, 0.002, 1.421731),
+            (1.013135, 0.002, 1.411661), (1.033337, 0.002, 1.399553), (1.052254, 0.002, 1.385523), (1.069706, 0.002, 1.369706), (1.085523, 0.002, 1.352254),
+            (1.099553, 0.002, 1.333337), (1.111661, 0.002, 1.313135), (1.121731, 0.002, 1.291844), (1.129666, 0.002, 1.269668), (1.135388, 0.002, 1.246822),
+            (1.138844, 0.002, 1.223524), (1.14, 0.002, 1.2), (1.138844, 0.002, 1.176476), (1.135388, 0.002, 1.153178), (1.129666, 0.002, 1.130332),
+            (1.121731, 0.002, 1.108156), (1.111661, 0.002, 1.086865), (1.099553, 0.002, 1.066663), (1.085523, 0.002, 1.047746), (1.069706, 0.002, 1.030294),
+            (1.052254, 0.002, 1.014477), (1.033337, 0.002, 1.000447), (1.013135, 0.002, 0.9883389), (0.991844, 0.002, 0.9782689), (0.9696683, 0.002, 0.9703343),
+            (0.9468217, 0.002, 0.9646115), (0.9235241, 0.002, 0.9611557), (0.9, 0.002, 0.96), (0.8764759, 0.002, 0.9611557), (0.8531783, 0.002, 0.9646115),
+            (0.8303317, 0.002, 0.9703343), (0.808156, 0.002, 0.9782689), (0.7868648, 0.002, 0.9883389), (0.7666631, 0.002, 1.000447), (0.7477456, 0.002, 1.014477),
+            (0.7302944, 0.002, 1.030294), (0.7144775, 0.002, 1.047746), (0.7004473, 0.002, 1.066663), (0.6883389, 0.002, 1.086865), (0.6782689, 0.002, 1.108156),
+            (0.6703343, 0.002, 1.130332), (0.6646115, 0.002, 1.153178), (0.6611557, 0.002, 1.176476), (0.66, 0.002, 1.2), (0.6611557, 0.002, 1.223524),
+            (0.6646115, 0.002, 1.246822), (0.6703343, 0.002, 1.269668), (0.6782689, 0.002, 1.291844), (0.6883389, 0.002, 1.313135), (0.7004473, 0.002, 1.333337),
+            (0.7144775, 0.002, 1.352254), (0.7302944, 0.002, 1.369706), (0.7477456, 0.002, 1.385523), (0.7666631, 0.002, 1.399553), (0.7868648, 0.002, 1.411661),
+            (0.808156, 0.002, 1.421731), (0.8303317, 0.002, 1.429666), (0.8531783, 0.002, 1.435388), (0.8764759, 0.002, 1.438844), (0.9, 0.4, 1.44),
+            (0.9235241, 0.4, 1.438844), (0.9468217, 0.4, 1.435388), (0.9696683, 0.4, 1.429666), (0.991844, 0.4, 1.421731), (1.013135, 0.4, 1.411661),
+            (1.033337, 0.4, 1.399553), (1.052254, 0.4, 1.385523), (1.069706, 0.4, 1.369706), (1.085523, 0.4, 1.352254), (1.099553, 0.4, 1.333337),
+            (1.111661, 0.4, 1.313135), (1.121731, 0.4, 1.291844), (1.129666, 0.4, 1.269668), (1.135388, 0.4, 1.246822), (1.138844, 0.4, 1.223524),
+            (1.14, 0.4, 1.2), (1.138844, 0.4, 1.176476), (1.135388, 0.4, 1.153178), (1.129666, 0.4, 1.130332), (1.121731, 0.4, 1.108156),
+            (1.111661, 0.4, 1.086865), (1.099553, 0.4, 1.066663), (1.085523, 0.4, 1.047746), (1.069706, 0.4, 1.030294), (1.052254, 0.4, 1.014477),
+            (1.033337, 0.4, 1.000447), (1.013135, 0.4, 0.9883389), (0.991844, 0.4, 0.9782689), (0.9696683, 0.4, 0.9703343), (0.9468217, 0.4, 0.9646115),
+            (0.9235241, 0.4, 0.9611557), (0.9, 0.4, 0.96), (0.8764759, 0.4, 0.9611557), (0.8531783, 0.4, 0.9646115), (0.8303317, 0.4, 0.9703343),
+            (0.808156, 0.4, 0.9782689), (0.7868648, 0.4, 0.9883389), (0.7666631, 0.4, 1.000447), (0.7477456, 0.4, 1.014477), (0.7302944, 0.4, 1.030294),
+            (0.7144775, 0.4, 1.047746), (0.7004473, 0.4, 1.066663), (0.6883389, 0.4, 1.086865), (0.6782689, 0.4, 1.108156), (0.6703343, 0.4, 1.130332),
+            (0.6646115, 0.4, 1.153178), (0.6611557, 0.4, 1.176476), (0.66, 0.4, 1.2), (0.6611557, 0.4, 1.223524), (0.6646115, 0.4, 1.246822),
+            (0.6703343, 0.4, 1.269668), (0.6782689, 0.4, 1.291844), (0.6883389, 0.4, 1.313135), (0.7004473, 0.4, 1.333337), (0.7144775, 0.4, 1.352254),
+            (0.7302944, 0.4, 1.369706), (0.7477456, 0.4, 1.385523), (0.7666631, 0.4, 1.399553), (0.7868648, 0.4, 1.411661), (0.808156, 0.4, 1.421731),
+            (0.8303317, 0.4, 1.429666), (0.8531783, 0.4, 1.435388), (0.8764759, 0.4, 1.438844)
+        ]
+        normal3f[] normals = [
+            (0, 0, 1), (0.09801714, 0, 0.9951847), (0.1950903, 0, 0.9807853), (0.2902847, 0, 0.9569403), (0.3826834, 0, 0.9238795),
+            (0.4713967, 0, 0.8819213), (0.5555702, 0, 0.8314696), (0.6343933, 0, 0.7730105), (0.7071068, 0, 0.7071068), (0.7730105, 0, 0.6343933),
+            (0.8314696, 0, 0.5555702), (0.8819213, 0, 0.4713967), (0.9238795, 0, 0.3826834), (0.9569403, 0, 0.2902847), (0.9807853, 0, 0.1950903),
+            (0.9951847, 0, 0.09801714), (1, 0, 0), (0.9951847, 0, -0.09801714), (0.9807853, 0, -0.1950903), (0.9569403, 0, -0.2902847),
+            (0.9238795, 0, -0.3826834), (0.8819213, 0, -0.4713967), (0.8314696, 0, -0.5555702), (0.7730105, 0, -0.6343933), (0.7071068, 0, -0.7071068),
+            (0.6343933, 0, -0.7730105), (0.5555702, 0, -0.8314696), (0.4713967, 0, -0.8819213), (0.3826834, 0, -0.9238795), (0.2902847, 0, -0.9569403),
+            (0.1950903, 0, -0.9807853), (0.09801714, 0, -0.9951847), (0, 0, -1), (-0.09801714, 0, -0.9951847), (-0.1950903, 0, -0.9807853),
+            (-0.2902847, 0, -0.9569403), (-0.3826834, 0, -0.9238795), (-0.4713967, 0, -0.8819213), (-0.5555702, 0, -0.8314696), (-0.6343933, 0, -0.7730105),
+            (-0.7071068, 0, -0.7071068), (-0.7730105, 0, -0.6343933), (-0.8314696, 0, -0.5555702), (-0.8819213, 0, -0.4713967), (-0.9238795, 0, -0.3826834),
+            (-0.9569403, 0, -0.2902847), (-0.9807853, 0, -0.1950903), (-0.9951847, 0, -0.09801714), (-1, 0, 0), (-0.9951847, 0, 0.09801714),
+            (-0.9807853, 0, 0.1950903), (-0.9569403, 0, 0.2902847), (-0.9238795, 0, 0.3826834), (-0.8819213, 0, 0.4713967), (-0.8314696, 0, 0.5555702),
+            (-0.7730105, 0, 0.6343933), (-0.7071068, 0, 0.7071068), (-0.6343933, 0, 0.7730105), (-0.5555702, 0, 0.8314696), (-0.4713967, 0, 0.8819213),
+            (-0.3826834, 0, 0.9238795), (-0.2902847, 0, 0.9569403), (-0.1950903, 0, 0.9807853), (-0.09801714, 0, 0.9951847), (0, 0, 1),
+            (0.09801714, 0, 0.9951847), (0.1950903, 0, 0.9807853), (0.2902847, 0, 0.9569403), (0.3826834, 0, 0.9238795), (0.4713967, 0, 0.8819213),
+            (0.5555702, 0, 0.8314696), (0.6343933, 0, 0.7730105), (0.7071068, 0, 0.7071068), (0.7730105, 0, 0.6343933), (0.8314696, 0, 0.5555702),
+            (0.8819213, 0, 0.4713967), (0.9238795, 0, 0.3826834), (0.9569403, 0, 0.2902847), (0.9807853, 0, 0.1950903), (0.9951847, 0, 0.09801714),
+            (1, 0, 0), (0.9951847, 0, -0.09801714), (0.9807853, 0, -0.1950903), (0.9569403, 0, -0.2902847), (0.9238795, 0, -0.3826834),
+            (0.8819213, 0, -0.4713967), (0.8314696, 0, -0.5555702), (0.7730105, 0, -0.6343933), (0.7071068, 0, -0.7071068), (0.6343933, 0, -0.7730105),
+            (0.5555702, 0, -0.8314696), (0.4713967, 0, -0.8819213), (0.3826834, 0, -0.9238795), (0.2902847, 0, -0.9569403), (0.1950903, 0, -0.9807853),
+            (0.09801714, 0, -0.9951847), (0, 0, -1), (-0.09801714, 0, -0.9951847), (-0.1950903, 0, -0.9807853), (-0.2902847, 0, -0.9569403),
+            (-0.3826834, 0, -0.9238795), (-0.4713967, 0, -0.8819213), (-0.5555702, 0, -0.8314696), (-0.6343933, 0, -0.7730105), (-0.7071068, 0, -0.7071068),
+            (-0.7730105, 0, -0.6343933), (-0.8314696, 0, -0.5555702), (-0.8819213, 0, -0.4713967), (-0.9238795, 0, -0.3826834), (-0.9569403, 0, -0.2902847),
+            (-0.9807853, 0, -0.1950903), (-0.9951847, 0, -0.09801714), (-1, 0, 0), (-0.9951847, 0, 0.09801714), (-0.9807853, 0, 0.1950903),
+            (-0.9569403, 0, 0.2902847), (-0.9238795, 0, 0.3826834), (-0.8819213, 0, 0.4713967), (-0.8314696, 0, 0.5555702), (-0.7730105, 0, 0.6343933),
+            (-0.7071068, 0, 0.7071068), (-0.6343933, 0, 0.7730105), (-0.5555702, 0, 0.8314696), (-0.4713967, 0, 0.8819213), (-0.3826834, 0, 0.9238795),
+            (-0.2902847, 0, 0.9569403), (-0.1950903, 0, 0.9807853), (-0.09801714, 0, 0.9951847)
+        ] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Color>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Floor/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.7, 0.7, 0.7)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Mirror"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Mirror/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.9, 0.9, 0.9)
+                float inputs:base_metalness = 1
+                float inputs:base_weight = 1
+                float inputs:specular_roughness = 0
+                float inputs:specular_weight = 1
+                token outputs:out
+            }
+        }
+
+        def Material "Color"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Color/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Color/Side.outputs:out>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_roughness = 0.4
+                float inputs:specular_weight = 1
+                token outputs:out
+            }
+
+            def Shader "Facing"
+            {
+                uniform token info:id = "ND_facingratio_float"
+                bool inputs:faceforward = 0
+                float outputs:out
+            }
+
+            def Shader "Side"
+            {
+                uniform token info:id = "ND_ifgreater_color3"
+                float inputs:value1.connect = </World/Looks/Color/Facing.outputs:out>
+                float inputs:value2 = 0
+                color3f inputs:in1 = (0.75, 0.3, 0.05)
+                color3f inputs:in2 = (0.05, 0.2, 0.7)
+                color3f outputs:out
+            }
+        }
+
+        def Material "Rough"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Rough/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.1, 0.1, 0.1)
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_roughness.connect = </World/Looks/Rough/Side.outputs:out>
+                float inputs:specular_weight = 1
+                token outputs:out
+            }
+
+            def Shader "Facing"
+            {
+                uniform token info:id = "ND_facingratio_float"
+                bool inputs:faceforward = 0
+                float outputs:out
+            }
+
+            def Shader "Side"
+            {
+                uniform token info:id = "ND_ifgreater_float"
+                float inputs:value1.connect = </World/Looks/Rough/Facing.outputs:out>
+                float inputs:value2 = 0
+                float inputs:in1 = 0.05
+                float inputs:in2 = 0.5
+                float outputs:out
+            }
+        }
+
+        def Material "Metal"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Metal/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Metal/Tint.outputs:out>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_weight = 1
+                float inputs:specular_roughness = 0.3
+                float inputs:specular_weight = 1
+                float inputs:base_metalness.connect = </World/Looks/Metal/Side.outputs:out>
+                token outputs:out
+            }
+
+            def Shader "Facing"
+            {
+                uniform token info:id = "ND_facingratio_float"
+                bool inputs:faceforward = 0
+                float outputs:out
+            }
+
+            def Shader "Side"
+            {
+                uniform token info:id = "ND_ifgreater_float"
+                float inputs:value1.connect = </World/Looks/Metal/Facing.outputs:out>
+                float inputs:value2 = 0
+                float inputs:in1 = 1
+                float inputs:in2 = 0
+                float outputs:out
+            }
+
+            def Shader "Tint"
+            {
+                uniform token info:id = "ND_ifgreater_color3"
+                float inputs:value1.connect = </World/Looks/Metal/Facing.outputs:out>
+                float inputs:value2 = 0
+                color3f inputs:in1 = (1, 0.77, 0.34)
+                color3f inputs:in2 = (0.1, 0.4, 0.15)
+                color3f outputs:out
+            }
+        }
+    }
+}

@@ -20,12 +20,13 @@ scenes whose reference is missing a file, has another key, or was checked agains
 or criteria, and renders nothing. Every scene must pass tools/lint_scenes.py's checks first.
 
 A temporal shot renders as render_karma.py renders it: a state per frame its `references`
-lists, at that frame, from the camera the shot's events have cut to by then, with each light an
-event has scaled by then at that scale of its energy; a moving frame at `render`'s `moving_spp`,
-without the convergence check. Its replicas are packed into one `frames.exr`, a part per state
-and replica named `f<frame>.<k>`, beside the sidecar, which lists the states. Blender's importer
-rereads a PointInstancer's time-sampled positions at the frame it renders; the script checks the
-instances it renders at each state against pxr's at that time code.
+lists, at that frame, from the camera the shot's events have cut or traveled to by then, or from
+the view's place between two cameras, with each light an event has scaled by then at that scale of
+its energy; a moving frame at `render`'s `moving_spp`, without the convergence check. Its replicas
+are packed into one `frames.exr`, a part per state and replica named `f<frame>.<k>`, beside the
+sidecar, which lists the states. Blender's importer rereads a PointInstancer's time-sampled
+positions at the frame it renders; the script checks the instances it renders at each state
+against pxr's at that time code.
 
 Blender's USD importer reads the scene's meshes, transforms and camera. Where it reads a scene
 otherwise than orr, the script sets what it imported from the scene itself, in a USD import
@@ -43,11 +44,12 @@ hook:
   value takes the nodedef's default, unconverted, as orr's working-space default is (only
   `subsurface_radius_scale`'s isn't gray). `transmission_depth` and `subsurface_radius` are in
   OpenPBR's centimeters, as a USD input states no unit. An `image_float` (`ND_image_float`)
-  reads its file's first channel into a scalar input. A `UsdPreviewSurface` becomes the OpenPBR
-  BSDF that orr's cook maps it to, for the inputs the script knows: `diffuseColor`, `roughness`,
-  `metallic` and `ior`, and `opacity` alpha-tested at an `opacityThreshold` above 0, from a
-  value or a `UsdUVTexture` channel's `scale * t + bias`, whose `st` may pass through a
-  `UsdTransform2d`. Cycles emits from both sides of a surface, where an OpenPBR surface that
+  reads its file's first channel into a scalar input. An `ifgreater` of two values, which compares
+  a `facingratio` that doesn't face forward with 0, gives an input its `in1` on the front of a
+  surface and its `in2` on the back. A `UsdPreviewSurface` becomes the OpenPBR BSDF that orr's
+  cook maps it to, for the inputs the script knows: `diffuseColor`, `roughness`, `metallic` and
+  `ior`, and `opacity` alpha-tested at an `opacityThreshold` above 0, from a value or a
+  `UsdUVTexture` channel's `scale * t + bias`, whose `st` may pass through a `UsdTransform2d`. Cycles emits from both sides of a surface, where an OpenPBR surface that
   isn't thin-walled bounds an interior and emits nothing from that side, as orr and the spec
   have it, so the script gives such a material's emission to front faces only, on a
   `doubleSided` mesh too, where orr emits from both sides. A MaterialX `surface` of a
@@ -62,6 +64,10 @@ hook:
   modifier, which Cycles evaluates on its limit surface with limit normals, as UsdGeom has it.
   The importer stores a crease's sharpness s as the crease sqrt(s / 10), which Cycles reads back
   as 10 times that, not s, so only infinitely sharp (10) creases and corners come through;
+- skinned meshes: Blender's armature bends a mesh and then derives its smooth normals from the
+  bent surface, where UsdSkel and orr turn each normal by its joints. So the importer makes no
+  armature, and the script gives a skinned mesh the points and normals pxr's UsdSkel does, in the
+  pose the scene gives its skeleton, which is its rest pose where nothing animates it;
 - curves: Cycles joins a curve's control points as they stand, whatever its type and basis, so
   the script draws a scene's curves with straight round segments, as orr traces strands, and
   fails on BasisCurves that aren't linear, whose control points aren't on the curve. The
@@ -126,7 +132,7 @@ import mathutils
 import numpy as np
 import OpenImageIO as oiio
 import PyOpenColorIO as ocio
-from pxr import Sdr, Usd, UsdGeom, UsdLux, UsdShade
+from pxr import Gf, Sdf, Sdr, Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -139,6 +145,7 @@ from lint_scenes import (
     lint,
     moving,
     shot_state,
+    travel,
 )
 from render_karma import (
     BT2087,
@@ -172,6 +179,10 @@ NORMAL = "ND_normal_vector3"
 TANGENT = "ND_tangent_vector3"
 BITANGENT = "ND_bitangent_vector3"
 ROTATE3D = "ND_rotate3d_vector3"
+# What picks a value by the face a ray meets.
+IF_COLOR = "ND_ifgreater_color3"
+IF_FLOAT = "ND_ifgreater_float"
+FACING_RATIO = "ND_facingratio_float"
 PRIMVAR_COLOR = "ND_geompropvalue_color3"
 SURFACE = "ND_surface"
 HAIR = "ND_chiang_hair_bsdf"
@@ -675,6 +686,36 @@ def channel(tree, color, name):
     return split.outputs[name]
 
 
+def by_face(tree, source):
+    """The output that is `source`'s, an `ifgreater` that compares a `facingratio` with 0: its
+    `in1` on a surface's front and its `in2` on the back. Also returns what it set."""
+    what = source.GetPath()
+    ratio = producer_of(source.GetInput("value1"), FACING_RATIO)
+    authored_inputs(ratio, {"faceforward"})
+    if value_of(ratio, "faceforward", True):
+        fail(f"{ratio.GetPath()}: faces forward, which tells no face from the other")
+    authored_inputs(source, {"value1", "value2", "in1", "in2"})
+    if value_of(source, "value2", 0.0) != 0.0:
+        fail(f"{what}: compares a facingratio with other than 0, which picks by view")
+    node = tree.nodes.new("ShaderNodeMix")
+    kind = "Color" if source.GetIdAttr().Get() == IF_COLOR else "Float"
+    node.data_type = "RGBA" if kind == "Color" else "FLOAT"
+    sockets = {s.identifier: s for s in [*node.inputs, *node.outputs]}
+    tree.links.new(
+        tree.nodes.new("ShaderNodeNewGeometry").outputs["Backfacing"], sockets["Factor_Float"]
+    )
+    mapped = {}
+    for name, side, socket in (("in1", "front", "A"), ("in2", "back", "B")):
+        value, socket = value_of(source, name, None), sockets[f"{socket}_{kind}"]
+        if value is None:
+            fail(f"{what}: no {name}")
+        if kind == "Color":
+            mapped[side] = set_color(socket, working_color(source.GetInput(name).GetAttr()))
+        else:
+            mapped[side] = assign(socket, "default_value", float(value))
+    return sockets[f"Result_{kind}"], mapped
+
+
 def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
     """Makes `bl_material` an OpenPBR BSDF with the shader's inputs, and the nodedef's
     `defaults` for those it doesn't author, and returns what it set."""
@@ -730,6 +771,12 @@ def open_pbr_material(bl_material, shader, defaults, images, scene_dir):
             source = producer(usd_input)
             if source.GetIdAttr().Get() == PRIMVAR_COLOR and socket.type == "RGBA":
                 out, mapped[socket.name] = primvar_color(tree, source)
+                tree.links.new(out, socket)
+                continue
+            if source.GetIdAttr().Get() == {"RGBA": IF_COLOR, "VALUE": IF_FLOAT}.get(socket.type):
+                if name in LENGTHS or name.startswith("emission"):
+                    fail(f"{what}: a length or emission by face, which the script doesn't map")
+                out, mapped[socket.name] = by_face(tree, source)
                 tree.links.new(out, socket)
                 continue
             # A float image reads the file's first channel, as MaterialX's image does.
@@ -1407,6 +1454,42 @@ def set_mesh(prim, imported, displacements, prototypes):
     return record
 
 
+def pose_meshes(stage, records, imported):
+    """Gives each skinned mesh of `records`, set_mesh's by path, the points and normals UsdSkel
+    gives it in its skeleton's pose."""
+    # Over the scene, in a layer of its own.
+    posed = Usd.Stage.Open(stage.GetRootLayer(), Sdf.Layer.CreateAnonymous(".usda"))
+    layer = posed.GetSessionLayer()
+    posed.SetEditTarget(layer)
+    for root in [p for p in posed.Traverse() if p.IsA(UsdSkel.Root)]:
+        if not UsdSkel.BakeSkinning(UsdSkel.Root(root), Gf.Interval.GetFullInterval()):
+            fail(f"{root.GetPath()}: UsdSkel can't pose it")
+        for prim in Usd.PrimRange(root):
+            path = str(prim.GetPath())
+            if path not in records or not layer.GetPrimAtPath(path):
+                continue
+            # UsdSkel moves a mesh whose influences are constant by its transform instead.
+            if not layer.GetAttributeAtPath(f"{path}.points"):
+                fail(f"{path}: skinned as a whole; give each point its influences")
+            obj, mesh = imported(prim, bpy.types.Object), UsdGeom.Mesh(prim)
+            # set_mesh dices what is displaced or a subdivision surface.
+            if obj.modifiers:
+                fail(f"{path}: skinned, and a subdivision surface or displaced")
+            if UsdGeom.PrimvarsAPI(prim).GetPrimvar("normals").HasAuthoredValue():
+                fail(f"{path}: skinned, with its normals in a primvar, which UsdSkel doesn't turn")
+            normals = mesh.GetNormalsAttr().Get()
+            if normals and mesh.GetNormalsInterpolation() != UsdGeom.Tokens.vertex:
+                fail(f"{path}: skinned, with normals that aren't one per point")
+            points = np.array(mesh.GetPointsAttr().Get(), dtype=np.float32)
+            obj.data.vertices.foreach_set("co", points.ravel())
+            # Blender stores custom normals relative to the ones it derives from the points.
+            obj.data.update()
+            if normals:
+                obj.data.normals_split_custom_set_from_vertices(np.array(normals))
+            obj.data.update()
+            records[path]["posed"] = True
+
+
 def bound_material(bindable):
     """The path of the material a prim or GeomSubset binds, None without one."""
     material, _ = UsdShade.MaterialBindingAPI(bindable).ComputeBoundMaterial()
@@ -1545,6 +1628,8 @@ class OrrImport(bpy.types.USDHook):
             )
             if colors := check_colors(prim, OrrImport.colors):
                 built["meshes"][str(prim.GetPath())]["colors"] = colors
+        if any(p.IsA(UsdSkel.Root) for p in prims):
+            pose_meshes(stage, built["meshes"], imported)
         for prim in curves:
             record = set_curves(prim, imported, on_curves)
             if colors := check_colors(prim, OrrImport.colors):
@@ -1606,7 +1691,9 @@ def build(path, cameras, header, device):
 
     OrrImport.built = None
     OrrImport.uv1 = header["uv1"]
-    result = bpy.ops.wm.usd_import(filepath=str(path), import_subdivision=True)
+    result = bpy.ops.wm.usd_import(
+        filepath=str(path), import_subdivision=True, import_skeletons=False
+    )
     built = OrrImport.built
     if result != {"FINISHED"} or built is None:
         fail(f"{path}: import {result}")
@@ -1619,7 +1706,7 @@ def build(path, cameras, header, device):
         objects[name] = found[0]
     scene.camera = objects[None]
     built["camera"] = camera_record(objects[None])
-    # The cameras a shot cuts to.
+    # The cameras a shot cuts or travels to.
     if len(objects) > 1:
         built["cuts"] = {name: camera_record(o) for name, o in objects.items() if name}
     lights = {}
@@ -1650,6 +1737,18 @@ def build(path, cameras, header, device):
     return scene, built, {"cameras": objects, "lights": lights, "ids": ids}
 
 
+def between(objects, left, reached, share):
+    """A camera `share` of the way from camera `left` to `reached`, as orr's shots travel: its
+    place along the line between them and its turn along the shorter arc."""
+    a, b = (objects["cameras"][name].matrix_world.decompose() for name in (left, reached))
+    traveler = objects["cameras"][left].copy()
+    bpy.context.scene.collection.objects.link(traveler)
+    traveler.matrix_world = mathutils.Matrix.LocRotScale(
+        a[0].lerp(b[0], share), a[1].slerp(b[1], share), None
+    )
+    return traveler
+
+
 def ready():
     """Readies Blender to import scenes as the script does."""
     if bpy.app.version < (5, 4, 0):
@@ -1665,7 +1764,8 @@ def blender_version():
 
 def states(header):
     """What the script renders: the scene, or each state of a shot, by its frame (None for a
-    still scene), its camera (None for the shot's first), its lights' scales and its spp."""
+    still scene), its camera (None for the shot's first), its lights' scales and its spp, and
+    where the view travels, the camera it is on its way to and the share it has come."""
     shot, spp = header["shot"], header["render"]["spp"]
     if shot is None:
         return [{"frame": None, "camera": None, "scales": {}, "moving": False, "spp": spp}]
@@ -1682,6 +1782,8 @@ def states(header):
                 "spp": spp if still else header["render"].get("moving_spp", spp),
             }
         )
+        if on_way := travel(shot, frame):
+            result[-1]["travel"] = on_way
     return result
 
 
@@ -1781,6 +1883,8 @@ def render(scene_path, device, provenance):
             scene.frame_set(frame)
             check_instances(prepared["stage"], objects["ids"], frame)
             scene.camera = objects["cameras"][state["camera"]]
+            if "travel" in state:
+                scene.camera = between(objects, state["camera"], *state["travel"])
             if unknown := set(state["scales"]) - set(objects["lights"]):
                 fail(f"{scene_id}: events scale {sorted(unknown)}, which are no lights it built")
             for light, obj in objects["lights"].items():
@@ -1813,6 +1917,9 @@ def render(scene_path, device, provenance):
                 "light_scales": state["scales"],
                 "spp": state["spp"],
             } | result
+            if "travel" in state:
+                reached, share = state["travel"]
+                result["travel"] = {"camera": prepared["cameras"][reached], "share": share}
         results.append(result)
 
     spp = header["render"]["spp"]

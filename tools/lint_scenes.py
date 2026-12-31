@@ -7,8 +7,9 @@ Python that has pxr and numpy (hython has both):
 A scene passes when:
 - its layer header holds valid test data (customLayerData's `orr`: see tools/render_blender.py);
 - it has one camera, or for a shot the cameras its header names, each with an aperture of the
-  extent's aspect and no exposure authored, and each light a shot's events scale is a UsdLux
-  light other than a dome;
+  extent's aspect and no exposure authored, cameras a shot's view travels between differ in
+  nothing but where they stand, and each light a shot's events scale is a UsdLux light other
+  than a dome;
 - a shot gives each event the still frames orr judges it over, runs at 60 time codes a second,
   as its layer states, and what it samples over time stays still outside the motions its events
   declare, and is a PointInstancer's, which orr cooks to moving instances;
@@ -23,7 +24,8 @@ A scene passes when:
   the same mesh, or every one hits nothing. A region over a silhouette, or over the wrong
   object, fails where the silhouette crosses a pixel center. A scene with regions draws only
   polygon meshes (subdivisionScheme "none") whose materials don't displace them, and no
-  PointInstancer. Scenes without regions may hold subdivision surfaces and displacement.
+  PointInstancer or SkelRoot. Scenes without regions may hold subdivision surfaces and
+  displacement.
 
 It prints each failing scene's first problem and exits 1 if any scene failed.
 tools/render_blender.py and tools/render_karma.py run these checks before they render anything.
@@ -34,7 +36,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 
 REPO = Path(__file__).resolve().parent.parent
 # The test scenes; a scene's name is its path below here without `.usda`.
@@ -182,13 +184,13 @@ def read_shot(scene_id, shot, render):
             and scale >= 0
         ):
             raise SceneError(f"{at}: light is not a prim path, or scale not a number of 0 or more")
-        cut = event.get("camera")
-        if cut is not None and not (isinstance(cut, str) and Sdf.Path.IsValidPathString(cut)):
+        to = event.get("camera")
+        if to is not None and not (isinstance(to, str) and Sdf.Path.IsValidPathString(to)):
             raise SceneError(f"{at}: camera is not a prim path")
         reset = event.get("reset", False)
         if type(reset) is not bool:
             raise SceneError(f"{at}: reset is not a bool")
-        if light is None and cut is None and not reset and until is None:
+        if light is None and to is None and not reset and until is None:
             raise SceneError(f"{at}: changes nothing")
         events.append(
             {
@@ -198,7 +200,7 @@ def read_shot(scene_id, shot, render):
                 "light": light,
                 # As orr reads it, an f32, so that every renderer and orr agree on its states.
                 "scale": None if scale is None else float(np.float32(scale)),
-                "camera": cut,
+                "camera": to,
                 "reset": reset,
             }
         )
@@ -244,22 +246,37 @@ def state_key(shot, frame):
 
 
 def shot_state(shot, frame):
-    """The lights' scales by prim path and the camera (None: the shot's first) at `frame`."""
+    """The lights' scales by prim path and the camera (None: the shot's first) at `frame`. While
+    the view travels, the camera is the one it left: see `travel`."""
     lights, camera = {}, None
     for e in shot["events"]:
         if e["frame"] > frame:
             break
         if e["light"] is not None:
             lights[e["light"]] = e["scale"]
-        if e["camera"] is not None:
-            # A cut back to the camera the shot starts on returns to its state.
-            camera = None if e["camera"] == shot["camera"] else e["camera"]
+        # An event with an `until` arrives at its camera then; one without cuts to it.
+        if e["camera"] is not None and frame >= (e["until"] or e["frame"]):
+            camera = named_camera(shot, e)
     return lights, camera
+
+
+def named_camera(shot, event):
+    """An event's camera, None for the one the shot starts on, whose state a return to it is."""
+    return None if event["camera"] == shot["camera"] else event["camera"]
+
+
+def travel(shot, frame):
+    """The camera the view is on its way to at `frame` (None: the shot's first) and the share of
+    the way it has come, from the camera `shot_state` gives; None while it doesn't travel."""
+    for e in shot["events"]:
+        if e["camera"] is not None and e["until"] is not None and e["frame"] < frame < e["until"]:
+            return named_camera(shot, e), (frame - e["frame"]) / (e["until"] - e["frame"])
+    return None
 
 
 def scene_cameras(stage, header):
     """The scene's one camera, or a shot's cameras: the one it starts on, under None, and those
-    its events cut to, by path."""
+    its events cut or travel to, by path."""
     cameras = {p.GetPath(): p for p in stage.Traverse() if p.IsA(UsdGeom.Camera)}
     shot = header["shot"]
     named = {}
@@ -275,7 +292,12 @@ def scene_cameras(stage, header):
     for name, prim in named.items():
         if prim is None:
             raise SceneError(f"{header['id']}: no camera {name or shot['camera']}")
-    return {name: check_camera(prim, header["extent"]) for name, prim in named.items()}
+    cameras = {name: check_camera(prim, header["extent"]) for name, prim in named.items()}
+    for e in shot["events"] if shot else []:
+        if e["camera"] is not None and e["until"] is not None:
+            _, left = shot_state(shot, e["frame"])
+            check_travel(cameras[left], cameras[named_camera(shot, e)])
+    return cameras
 
 
 def check_lights(stage, header):
@@ -308,19 +330,33 @@ def check_camera(prim, extent):
     return camera
 
 
+def check_travel(left, reached):
+    """Fails unless the two cameras differ in nothing but where they stand and look, which is all
+    a traveling view changes on its way."""
+    for name in UsdGeom.Camera.GetSchemaAttributeNames(False):
+        a, b = (c.GetPrim().GetAttribute(name).Get() for c in (left, reached))
+        if a != b:
+            raise SceneError(f"{reached.GetPath()}: {name} is {b}, and {a} on {left.GetPath()}")
+    for camera in (left, reached):
+        world = UsdGeom.XformCache().GetLocalToWorldTransform(camera.GetPrim())
+        turn = np.array(world)[:3, :3]
+        if not np.allclose(turn @ turn.T, np.eye(3), atol=1e-5) or np.linalg.det(turn) < 0.0:
+            raise SceneError(f"{camera.GetPath()}: more than a turn and a move")
+
+
 def check_motion(stage, header):
     """A shot runs at 60 time codes a second, its frames' time codes. What it samples over time
     is a PointInstancer's, and holds still through each still stretch of the shot: from frame 0
-    and after each motion an event declares, up to the next motion."""
+    and after each motion an event declares, up to the next motion. Nothing animates a skeleton."""
     shot = header["shot"]
     # Every active prim, classes and overs too, which connections can reach.
     everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
-    sampled = [
-        attr
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything)
-        for attr in prim.GetAttributes()
-        if attr.GetNumTimeSamples() > 0
-    ]
+    sampled = []
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
+        # Without time samples it still poses UsdSkel's skeleton, but not orr's.
+        if prim.IsA(UsdSkel.Animation):
+            raise SceneError(f"{prim.GetPath()}: a skeleton's rest pose is the one it is seen in")
+        sampled += [attr for attr in prim.GetAttributes() if attr.GetNumTimeSamples() > 0]
     if shot is None:
         if sampled:
             raise SceneError(f"{sampled[0].GetPath()}: samples time, in a scene that isn't a shot")
@@ -487,9 +523,9 @@ def triangles(stage):
     mesh_lo, mesh_hi, mesh_clusters = [], [], []
     start_tri = 0
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-        if prim.IsA(UsdGeom.PointInstancer):
+        if prim.IsA(UsdGeom.PointInstancer) or prim.IsA(UsdSkel.Root):
             raise SceneError(
-                f"{prim.GetPath()}: a PointInstancer, which the region check can't place"
+                f"{prim.GetPath()}: a {prim.GetTypeName()}, which the region check can't place"
             )
         if not prim.IsA(UsdGeom.Gprim):
             continue
