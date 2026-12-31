@@ -60,7 +60,8 @@ specifies its keys, and orr's `tests/src/render/scene.rs` and `shot.rs` say how 
 - A scene poses a skeleton by its `restTransforms`, which differ from its `bindTransforms`, and
   animates nothing. orr and pxr's UsdSkel, which gives Blender its points and normals, both pose
   such a skeleton at rest.
-- Skinned meshes are polygonal and not displaced, and author normals, if any, one per point.
+- Skinned meshes are polygonal and not displaced, give joint influences per point, and author
+  normals, if any, one per point.
 - Blend joints by little where the mesh is smooth. orr turns a normal by the blended matrix's
   inverse transpose and UsdSkel by the blend of each joint's, which between two joints 22 degrees
   apart differ by up to 1.1 degrees, and by more between joints further apart.

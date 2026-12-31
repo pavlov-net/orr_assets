@@ -1466,8 +1466,11 @@ def pose_meshes(stage, records, imported):
             fail(f"{root.GetPath()}: UsdSkel can't pose it")
         for prim in Usd.PrimRange(root):
             path = str(prim.GetPath())
-            if path not in records or not layer.GetAttributeAtPath(f"{path}.points"):
+            if path not in records or not layer.GetPrimAtPath(path):
                 continue
+            # UsdSkel moves a mesh whose influences are constant by its transform instead.
+            if not layer.GetAttributeAtPath(f"{path}.points"):
+                fail(f"{path}: skinned as a whole; give each point its influences")
             obj, mesh = imported(prim, bpy.types.Object), UsdGeom.Mesh(prim)
             # set_mesh dices what is displaced or a subdivision surface.
             if obj.modifiers:
@@ -1479,6 +1482,8 @@ def pose_meshes(stage, records, imported):
                 fail(f"{path}: skinned, with normals that aren't one per point")
             points = np.array(mesh.GetPointsAttr().Get(), dtype=np.float32)
             obj.data.vertices.foreach_set("co", points.ravel())
+            # Blender stores custom normals relative to the ones it derives from the points.
+            obj.data.update()
             if normals:
                 obj.data.normals_split_custom_set_from_vertices(np.array(normals))
             obj.data.update()

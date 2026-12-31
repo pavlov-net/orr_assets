@@ -347,16 +347,16 @@ def check_travel(left, reached):
 def check_motion(stage, header):
     """A shot runs at 60 time codes a second, its frames' time codes. What it samples over time
     is a PointInstancer's, and holds still through each still stretch of the shot: from frame 0
-    and after each motion an event declares, up to the next motion."""
+    and after each motion an event declares, up to the next motion. Nothing animates a skeleton."""
     shot = header["shot"]
     # Every active prim, classes and overs too, which connections can reach.
     everything = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
-    sampled = [
-        attr
-        for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything)
-        for attr in prim.GetAttributes()
-        if attr.GetNumTimeSamples() > 0
-    ]
+    sampled = []
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), everything):
+        # Without time samples it still poses UsdSkel's skeleton, but not orr's.
+        if prim.IsA(UsdSkel.Animation):
+            raise SceneError(f"{prim.GetPath()}: a skeleton's rest pose is the one it is seen in")
+        sampled += [attr for attr in prim.GetAttributes() if attr.GetNumTimeSamples() > 0]
     if shot is None:
         if sampled:
             raise SceneError(f"{sampled[0].GetPath()}: samples time, in a scene that isn't a shot")
