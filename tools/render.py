@@ -27,6 +27,7 @@ TOOLS = Path(__file__).resolve().parent
 # Scenes another renderer makes the reference of, by their name below scenes/tests/, each with why.
 RENDERERS = {
     "glass/nested": "karma",  # Cycles has no dielectric priority, so takes each IOR against air.
+    "glass/overlaps": "karma",  # As above, and Cycles would also draw the faces a priority hides.
 }
 
 
